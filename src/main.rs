@@ -2,28 +2,36 @@
 //! frame was mislabeled as BT.2020 PQ and then expanded to scRGB.
 
 mod core;
+mod video;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-jxr-fix: repair JXR screenshots whose SDR frame was mislabeled as HDR10
+jxr-fix: repair captures whose SDR frames were mislabeled as HDR10
 
-Usage: jxr-fix [options] <file.jxr | folder>...
+Usage: jxr-fix [options] <file.jxr | file.mp4 | folder>...
 
-Writes <name>.png (8-bit) and <name>.10bit.png (full source depth) next to
-each JXR, or into --out, with the JXR's created/modified times. Folders are
-searched recursively. JXRs that look like genuine HDR are skipped unless --force.
+Screenshots (.jxr): writes <name>.png (8-bit) and <name>.10bit.png (full
+source depth) next to each JXR, or into --out.
+
+Videos (.mp4, ShadowPlay HDR recordings): writes <name>.sdr.mp4, re-encoded
+to 8-bit BT.709 with the source's bitrate and keyframe spacing, audio copied.
+Needs ffmpeg and ffprobe (next to this exe, on PATH, or --ffmpeg) and an
+NVIDIA GPU. Only HDR-tagged videos are looked at.
+
+Outputs get the source's created/modified times. Folders are searched
+recursively. Files that look like genuine HDR are skipped unless --force.
 
 Options:
-  -o, --out <dir>   Write PNGs into <dir> instead of next to each JXR
-  -d, --depth <d>   8, full, or both (default both)
-  -n, --dry-run     Analyze and report only; write nothing
-  -f, --force       Convert even files that look like genuine HDR
-      --overwrite   Replace existing PNGs
-  -h, --help        Show this help
+  -o, --out <dir>     Write outputs into <dir> instead of next to each source
+  -d, --depth <d>     Screenshots: 8, full, or both (default both)
+  -n, --dry-run       Analyze and report only; write nothing
+  -f, --force         Convert even files that look like genuine HDR
+      --overwrite     Replace existing outputs
+      --ffmpeg <path> ffmpeg.exe, or the folder holding ffmpeg and ffprobe
+  -h, --help          Show this help
 ";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Depth {
     Eight,
@@ -37,11 +45,12 @@ struct Opts {
     dry_run: bool,
     force: bool,
     overwrite: bool,
+    ffmpeg: Option<PathBuf>,
     inputs: Vec<PathBuf>,
 }
 
 fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts { out: None, depth: Depth::Both, dry_run: false, force: false, overwrite: false, inputs: vec![] };
+    let mut o = Opts { out: None, depth: Depth::Both, dry_run: false, force: false, overwrite: false, ffmpeg: None, inputs: vec![] };
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         match a.to_str() {
@@ -49,6 +58,9 @@ fn parse_args() -> Result<Opts, String> {
             Some("-n" | "--dry-run") => o.dry_run = true,
             Some("-f" | "--force") => o.force = true,
             Some("--overwrite") => o.overwrite = true,
+            Some("--ffmpeg") => {
+                o.ffmpeg = Some(args.next().ok_or("--ffmpeg needs a path")?.into());
+            }
             Some("-o" | "--out") => {
                 o.out = Some(args.next().ok_or("--out needs a folder")?.into());
             }
@@ -74,19 +86,20 @@ fn is_jxr(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jxr"))
 }
 
-fn collect(p: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// Files to process, each flagged with whether it was named directly.
+fn collect(p: &Path, out: &mut Vec<(PathBuf, bool)>) -> std::io::Result<()> {
     if p.is_dir() {
         let mut entries: Vec<_> = std::fs::read_dir(p)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
         entries.sort();
         for e in entries {
             if e.is_dir() {
                 collect(&e, out)?;
-            } else if is_jxr(&e) {
-                out.push(e);
+            } else if is_jxr(&e) || video::is_video(&e) {
+                out.push((e, false));
             }
         }
     } else {
-        out.push(p.to_path_buf());
+        out.push((p.to_path_buf(), true));
     }
     Ok(())
 }
@@ -95,7 +108,9 @@ enum Outcome {
     Fixed,
     WouldFix,
     SkippedHdr,
+    SkippedUnsure,
     SkippedExists,
+    NotTagged,
 }
 
 struct Output {
@@ -136,7 +151,7 @@ fn write_one(img: &Decoded, code: &[f32], out: &Output, times: std::fs::FileTime
     std::fs::rename(&tmp, &out.dest).map_err(|e| format!("rename to {}: {e}", out.dest.display()))
 }
 
-/// The JXR's created/modified/accessed times, so the PNGs sort next to it.
+/// The source's created/modified/accessed times, so outputs sort next to it.
 fn source_times(path: &Path) -> Result<std::fs::FileTimes, String> {
     let md = std::fs::metadata(path).map_err(|e| format!("stat: {e}"))?;
     let times = std::fs::FileTimes::new()
@@ -197,6 +212,99 @@ fn process(dec: &platform::Decoder, path: &Path, o: &Opts) -> Result<Outcome, St
     }
     Ok(Outcome::Fixed)
 }
+
+fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Result<Outcome, String> {
+    let p = match video::probe(t, path) {
+        Ok(p) => p,
+        Err(e) if !explicit => {
+            println!("{}\n  skipped, unreadable: {e}", path.display());
+            return Ok(Outcome::NotTagged);
+        }
+        Err(e) => {
+            println!("{}", path.display());
+            return Err(e);
+        }
+    };
+    if !p.pq_tagged() {
+        if explicit {
+            println!("{}\n  not tagged as HDR ({} {}): nothing to fix", path.display(), p.codec, p.transfer);
+        }
+        return Ok(Outcome::NotTagged);
+    }
+    println!("{}", path.display());
+    let dir = o.out.clone().unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
+    let stem = path.file_stem().and_then(|s| s.to_str()).ok_or("bad file name")?;
+    let dest = dir.join(format!("{stem}.sdr.mp4"));
+    if dest.exists() && !o.overwrite {
+        println!("  exists, not overwriting: {}", dest.display());
+        return Ok(Outcome::SkippedExists);
+    }
+    let times = source_times(path)?;
+    let frames = video::sample(t, path, &p)?;
+    let verdict = video::verdict(&frames);
+    let hot = frames.iter().filter(|f| f.hot >= video::HOT_SHARE).count();
+    let max_hot = frames.iter().map(|f| f.hot).fold(0.0, f64::max);
+    let max_low = frames.iter().map(|f| f.below_black).fold(0.0, f64::max);
+    println!(
+        "  {verdict:?}  [hot frames {hot}/{} | max >4000nit {:.3}% | max below black {:.3}%]",
+        frames.len(),
+        max_hot * 100.0,
+        max_low * 100.0
+    );
+    println!(
+        "  source: {} {}x{} {}, {:.1} Mbps, {} frames, {:.1}s, {} audio",
+        p.codec,
+        p.width,
+        p.height,
+        p.pix_fmt,
+        p.video_bitrate.unwrap_or(0) as f64 / 1e6,
+        p.frames.map_or("?".into(), |f| f.to_string()),
+        p.duration,
+        p.audio_streams
+    );
+    match verdict {
+        video::Verdict::RealHdr if !o.force => return Ok(Outcome::SkippedHdr),
+        video::Verdict::Unsure if !o.force => return Ok(Outcome::SkippedUnsure),
+        _ => {}
+    }
+    let plan = video::Plan::new(&p, video::gop(t, path), video::full_range(&frames));
+    println!("  plan: {}", plan.describe());
+    if o.dry_run {
+        println!("  would write {}", dest.display());
+        return Ok(Outcome::WouldFix);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let mut tmp = dest.clone().into_os_string();
+    tmp.push(".partial");
+    let tmp = PathBuf::from(tmp);
+    let finish = || -> Result<u64, String> {
+        video::encode(t, path, &tmp, &plan, p.duration)?;
+        let q = video::probe(t, &tmp)?;
+        if let (Some(a), Some(b)) = (p.frames, q.frames) {
+            if a != b {
+                return Err(format!("frame count changed: {a} in, {b} out"));
+            }
+        }
+        if (q.duration - p.duration).abs() > 0.5 {
+            return Err(format!("duration changed: {:.2}s in, {:.2}s out", p.duration, q.duration));
+        }
+        let f = std::fs::File::options().write(true).open(&tmp).map_err(|e| format!("open output: {e}"))?;
+        f.set_times(times).map_err(|e| format!("set file times: {e}"))?;
+        Ok(q.frames.unwrap_or(0))
+    };
+    let n = match finish() {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("rename to {}: {e}", dest.display()))?;
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    println!("  wrote {} ({:.0} MB, {n} frames)", dest.display(), size as f64 / 1e6);
+    Ok(Outcome::Fixed)
+}
+
 fn run() -> ExitCode {
     let o = match parse_args() {
         Ok(o) => o,
@@ -216,26 +324,43 @@ fn run() -> ExitCode {
         }
     }
     if files.is_empty() {
-        eprintln!("no .jxr files found");
+        eprintln!("no .jxr or .mp4 files found");
         return ExitCode::from(1);
     }
-    let dec = match platform::Decoder::new() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(1);
+    let dec = if files.iter().any(|(f, _)| !video::is_video(f)) {
+        match platform::Decoder::new() {
+            Ok(d) => Some(d),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
         }
+    } else {
+        None
     };
-    let (mut fixed, mut hdr, mut exists, mut failed) = (0, 0, 0, 0);
-    for f in &files {
-        println!("{}", f.display());
-        match process(&dec, f, &o) {
+    let tools = video::Tools::find(o.ffmpeg.as_deref());
+    let (mut fixed, mut hdr, mut unsure, mut exists, mut untagged, mut failed) = (0, 0, 0, 0, 0, 0);
+    for (f, explicit) in &files {
+        let res = match &dec {
+            _ if video::is_video(f) => process_video(&tools, f, *explicit, &o),
+            Some(dec) => {
+                println!("{}", f.display());
+                process(dec, f, &o)
+            }
+            None => unreachable!("decoder is created whenever a screenshot is queued"),
+        };
+        match res {
             Ok(Outcome::Fixed | Outcome::WouldFix) => fixed += 1,
             Ok(Outcome::SkippedHdr) => {
                 println!("  skipped: looks like genuine HDR (use --force to convert anyway)");
                 hdr += 1;
             }
+            Ok(Outcome::SkippedUnsure) => {
+                println!("  skipped: some SDR-like frames, not enough to be sure (use --force to convert anyway)");
+                unsure += 1;
+            }
             Ok(Outcome::SkippedExists) => exists += 1,
+            Ok(Outcome::NotTagged) => untagged += 1,
             Err(e) => {
                 println!("  FAILED: {e}");
                 failed += 1;
@@ -243,7 +368,15 @@ fn run() -> ExitCode {
         }
     }
     let verb = if o.dry_run { "would fix" } else { "fixed" };
-    println!("\n{verb} {fixed}, skipped {hdr} genuine HDR, {exists} already converted, {failed} failed");
+    let mut summary = format!("\n{verb} {fixed}, skipped {hdr} genuine HDR");
+    if unsure > 0 {
+        summary += &format!(", {unsure} unsure");
+    }
+    summary += &format!(", {exists} already converted, {failed} failed");
+    if untagged > 0 {
+        summary += &format!(" ({untagged} videos not tagged HDR, ignored)");
+    }
+    println!("{summary}");
     if failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS }
 }
 

@@ -1,0 +1,28 @@
+# Cross-compiles jxr-fix for 64-bit Windows from macOS.
+# Linker: rust-lld (ships with the pinned Rust). CRT/SDK libs: ~/code/vendor/xwin-msvc (see its README).
+[tools]
+rust = { version = "1.99.1", targets = "x86_64-pc-windows-msvc", profile = "minimal" }
+
+[env]
+XWIN_SPLAT = "{{env.HOME}}/code/vendor/xwin-msvc/splat"
+CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "rust-lld"
+# crt-static: link the C runtime into the exe so it needs no VC++ redistributable.
+# 4099: Microsoft ships the CRT without its PDBs; harmless missing-debug-info warnings.
+# /Brepro + /DEBUG:NONE: no PDB (its random GUID ends up in the exe) and a hash-based PE
+# timestamp, so identical sources give a byte-identical exe.
+CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-Ctarget-feature=+crt-static -Clink-arg=/ignore:4099 -Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE -Lnative={{env.XWIN_SPLAT}}/crt/lib/x86_64 -Lnative={{env.XWIN_SPLAT}}/sdk/lib/um/x86_64 -Lnative={{env.XWIN_SPLAT}}/sdk/lib/ucrt/x86_64"
+
+[tasks.fetch]
+description = "Download crate sources (network open)"
+run = "cargo fetch --target x86_64-pc-windows-msvc"
+allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]
+
+[tasks.build]
+description = "Offline release build; exe lands in target/x86_64-pc-windows-msvc/release/"
+depends = ["fetch"]
+run = [
+  "cargo build --release --locked --offline --target x86_64-pc-windows-msvc",
+  "shasum -a 256 target/x86_64-pc-windows-msvc/release/jxr-fix.exe",
+]
+deny_net = true
+allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]

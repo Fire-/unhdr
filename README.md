@@ -37,7 +37,10 @@ bitrate and keyframe spacing, no B-frames, original frame timing, all audio trac
 frame count and duration are checked before the output is kept.
 
 Videos need `ffmpeg` and `ffprobe` (5.1 or newer, with the `colorspace` filter and NVENC):
-next to `jxr-fix.exe`, on `PATH`, or given with `--ffmpeg`. Encoding uses NVENC, so it needs an
+next to `jxr-fix.exe`, on `PATH`, or given with `--ffmpeg`. The Windows builds from
+[FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest) have both: unzip
+`ffmpeg-master-latest-win64-gpl.zip` (or the `lgpl` one) and copy `bin\ffmpeg.exe` and
+`bin\ffprobe.exe` next to `jxr-fix.exe`. Encoding uses NVENC, so it needs an
 NVIDIA GPU, which ShadowPlay users have. A 6-minute 4K120 clip takes about 7.5 minutes on an
 RTX 3090.
 

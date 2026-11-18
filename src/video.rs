@@ -4,7 +4,7 @@
 //! bitrate and keyframe spacing. Decoding and encoding go through ffmpeg.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -285,6 +285,32 @@ impl Plan {
     }
 }
 
+/// Encode progress text. A console gets one line redrawn in place; a pipe or
+/// log file keeps every \r update, so it gets a plain line every 10% instead.
+pub struct Progress {
+    pub tty: bool,
+    last: Option<f64>,
+}
+
+impl Progress {
+    pub fn new(tty: bool) -> Progress {
+        Progress { tty, last: None }
+    }
+
+    pub fn update(&mut self, pct: f64, speed: &str) -> Option<String> {
+        let shown = if self.tty { (pct * 10.0).floor() / 10.0 } else { (pct / 10.0).floor() * 10.0 };
+        if self.last == Some(shown) {
+            return None;
+        }
+        self.last = Some(shown);
+        Some(if self.tty {
+            format!("\r  encoding {shown:5.1}%  {speed:>7}   ")
+        } else {
+            format!("  encoding {shown:3.0}%  {speed}\n")
+        })
+    }
+}
+
 /// Runs the encode, drawing a progress line from ffmpeg's `-progress` output.
 pub fn encode(t: &Tools, src: &Path, dest: &Path, plan: &Plan, duration: f64) -> Result<(), String> {
     let mut child = Command::new(&t.ffmpeg)
@@ -297,17 +323,22 @@ pub fn encode(t: &Tools, src: &Path, dest: &Path, plan: &Plan, duration: f64) ->
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("run {}: {e}", t.ffmpeg.display()))?;
+    let mut progress = Progress::new(std::io::stdout().is_terminal());
     let mut speed = String::new();
     for line in BufReader::new(child.stdout.take().expect("piped")).lines().map_while(Result::ok) {
         if let Some(v) = line.strip_prefix("speed=") {
             speed = v.trim().to_string();
         } else if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
             let pct = if duration > 0.0 { (us / 1e6 / duration * 100.0).clamp(0.0, 100.0) } else { 0.0 };
-            print!("\r  encoding {pct:5.1}%  {speed:>7}   ");
-            let _ = std::io::Write::flush(&mut std::io::stdout());
+            if let Some(s) = progress.update(pct, &speed) {
+                print!("{s}");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
         }
     }
-    println!();
+    if progress.tty {
+        println!();
+    }
     let status = child.wait().map_err(|e| format!("wait for ffmpeg: {e}"))?;
     if !status.success() {
         return Err(format!("ffmpeg exited with {status}"));
@@ -378,6 +409,20 @@ format.bit_rate="72016950"
         assert_eq!(verdict(&mixed), Verdict::SdrInPq);
         mixed[3] = cold;
         assert_eq!(verdict(&mixed), Verdict::Unsure);
+    }
+
+    #[test]
+    fn progress_dedupes_and_steps_by_ten_off_console() {
+        let mut p = Progress::new(false);
+        let lines: Vec<String> = [0.0, 0.0, 4.9, 10.0, 10.2, 55.0, 100.0, 100.0]
+            .iter()
+            .filter_map(|&pct| p.update(pct, "0.9x"))
+            .collect();
+        assert_eq!(lines, ["  encoding   0%  0.9x\n", "  encoding  10%  0.9x\n", "  encoding  50%  0.9x\n", "  encoding 100%  0.9x\n"]);
+        let mut t = Progress::new(true);
+        assert!(t.update(12.34, "1x").unwrap().starts_with("\r  encoding  12.3%"));
+        assert_eq!(t.update(12.36, "1x"), None);
+        assert!(t.update(12.4, "1x").is_some());
     }
 
     #[test]

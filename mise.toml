@@ -1,4 +1,4 @@
-# Cross-compiles jxr-fix for 64-bit Windows from macOS.
+# Cross-compiles unhdr for 64-bit Windows from macOS.
 # Linker: rust-lld (ships with the pinned Rust). CRT/SDK libs: ~/code/vendor/xwin-msvc (see its README).
 [tools]
 rust = { version = "1.99.1", targets = "x86_64-pc-windows-msvc", profile = "minimal" }
@@ -22,17 +22,17 @@ description = "Offline release build; exe lands in target/x86_64-pc-windows-msvc
 depends = ["fetch"]
 run = [
   "cargo build --release --locked --offline --target x86_64-pc-windows-msvc",
-  "shasum -a 256 target/x86_64-pc-windows-msvc/release/jxr-fix.exe",
+  "shasum -a 256 target/x86_64-pc-windows-msvc/release/unhdr.exe",
 ]
 deny_net = true
 allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]
 
 [tasks.build-tests]
-description = "Offline Windows build of the sample tests into target/tests (test builds ignore panic=abort, so they get their own jxr-fix.exe)"
+description = "Offline Windows build of the sample tests into target/tests (test builds ignore panic=abort, so they get their own unhdr.exe)"
 depends = ["fetch"]
 run = [
   "cargo test --release --locked --offline --target x86_64-pc-windows-msvc --target-dir target/tests --test samples --no-run",
-  "ls target/tests/x86_64-pc-windows-msvc/release/jxr-fix.exe target/tests/x86_64-pc-windows-msvc/release/deps/samples-*.exe",
+  "ls target/tests/x86_64-pc-windows-msvc/release/unhdr.exe target/tests/x86_64-pc-windows-msvc/release/deps/samples-*.exe",
 ]
 deny_net = true
 allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]

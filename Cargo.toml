@@ -1,9 +1,9 @@
 [package]
-name = "jxr-fix"
+name = "unhdr"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Repair Windows/NVIDIA HDR JXR screenshots whose SDR frame was mislabeled as BT.2020 PQ"
+description = "Fix NVIDIA captures (HDR JXR screenshots, ShadowPlay recordings) whose SDR frames were mislabeled as HDR10"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 

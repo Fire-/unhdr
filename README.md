@@ -1,4 +1,4 @@
-# jxr-fix
+# unhdr
 
 Repairs NVIDIA captures (overlay screenshots, ShadowPlay / Instant Replay recordings) whose
 normal SDR frames were mislabeled as HDR10 (BT.2020 PQ). Screenshots come out blown out and
@@ -18,7 +18,7 @@ HDR. Symptoms:
 - **Recordings** (`.mp4`): washed out, too red or too bright in players and on upload. Games
   that really output HDR (Control, for example) record correctly and play fine.
 
-| | Broken capture | After jxr-fix |
+| | Broken capture | After unhdr |
 |---|---|---|
 | Screenshot (Fortnite) | ![broken screenshot](docs/img/screenshot-broken.jpg) | ![fixed screenshot](docs/img/screenshot-fixed.jpg) |
 | Recording (Marvel Rivals) | ![broken recording](docs/img/video-broken.jpg) | ![fixed recording](docs/img/video-fixed.jpg) |
@@ -54,7 +54,7 @@ color_primaries=bt2020
 ```
 
 The tags are identical, so they only tell you a file *might* be affected. The difference is in
-the pictures: `jxr-fix --dry-run <folder>` samples each HDR-tagged file and reports
+the pictures: `unhdr --dry-run <folder>` samples each HDR-tagged file and reports
 `SdrInPq` (mislabeled, will be fixed) or `RealHdr` (left alone) without writing anything.
 `samples/` holds a small cropped example of each: `broken-fortnite.jxr`,
 `broken-marvel-rivals.mp4`, and `real-hdr-control.mp4` (frame below).
@@ -63,10 +63,10 @@ the pictures: `jxr-fix --dry-run <folder>` samples each HDR-tagged file and repo
 
 ## Use (Windows x64)
 
-Drag files or folders onto `jxr-fix.exe`, or:
+Drag files or folders onto `unhdr.exe`, or:
 
 ```
-jxr-fix [--dry-run] [--force] [--overwrite] [-d 8|full|both] [-o <dir>] [--ffmpeg <path>] <file | folder>...
+unhdr [--dry-run] [--force] [--overwrite] [-d 8|full|both] [-o <dir>] [--ffmpeg <path>] <file | folder>...
 ```
 
 Outputs copy the source's created/modified/accessed times so they sort next to it. Sources are
@@ -90,10 +90,10 @@ bitrate and keyframe spacing, no B-frames, original frame timing, all audio trac
 frame count and duration are checked before the output is kept.
 
 Videos need `ffmpeg` and `ffprobe` (5.1 or newer, with the `colorspace` filter and NVENC):
-next to `jxr-fix.exe`, on `PATH`, or given with `--ffmpeg`. The Windows builds from
+next to `unhdr.exe`, on `PATH`, or given with `--ffmpeg`. The Windows builds from
 [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest) have both: unzip
 `ffmpeg-n8.1-latest-win64-gpl-8.1.zip` (or the `lgpl` one) and copy `bin\ffmpeg.exe` and
-`bin\ffprobe.exe` next to `jxr-fix.exe`. Encoding uses NVENC, so it needs an
+`bin\ffprobe.exe` next to `unhdr.exe`. Encoding uses NVENC, so it needs an
 NVIDIA GPU, which ShadowPlay users have. The `master` and 9.x builds use NVENC API 13.1, which
 needs NVIDIA driver 610 or newer; with an older driver they fail with "Driver does not support
 the required nvenc API version", and the 8.1 build works. A 6-minute 4K120 clip takes about 7.5 minutes on an
@@ -115,7 +115,7 @@ mise run build-tests             # Windows build of tests/samples.rs into target
 
 `tests/samples.rs` runs the exe on `samples/`. Its JXR test needs Windows and its video tests
 need ffmpeg (and NVENC for the encode one), so on the Mac they are ignored. To run them all,
-copy `target/tests/x86_64-pc-windows-msvc/release/jxr-fix.exe`, the `deps/samples-*.exe` next
+copy `target/tests/x86_64-pc-windows-msvc/release/unhdr.exe`, the `deps/samples-*.exe` next
 to it, and `samples/` into one folder on a Windows PC with ffmpeg on `PATH`, then run
 `samples-<hash>.exe --include-ignored`.
 

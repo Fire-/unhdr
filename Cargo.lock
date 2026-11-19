@@ -50,14 +50,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jxr-fix"
-version = "0.1.0"
-dependencies = [
- "png",
- "windows",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -123,6 +115,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "unhdr"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "windows",
 ]
 
 [[package]]

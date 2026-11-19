@@ -4,7 +4,7 @@
 //! run them with `--include-ignored` on a machine that has them.
 //!
 //! The cross-compiled test exe can run on another machine: put it in a folder
-//! with `jxr-fix.exe` and `samples/` and the paths baked in at build time are
+//! with `unhdr.exe` and `samples/` and the paths baked in at build time are
 //! replaced by ones next to it.
 
 use std::path::{Path, PathBuf};
@@ -15,8 +15,8 @@ fn beside_test_exe(name: &str) -> PathBuf {
 }
 
 fn exe() -> PathBuf {
-    let built = PathBuf::from(env!("CARGO_BIN_EXE_jxr-fix"));
-    if built.is_file() { built } else { beside_test_exe(&format!("jxr-fix{}", std::env::consts::EXE_SUFFIX)) }
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_unhdr"));
+    if built.is_file() { built } else { beside_test_exe(&format!("unhdr{}", std::env::consts::EXE_SUFFIX)) }
 }
 
 fn sample(name: &str) -> PathBuf {
@@ -26,15 +26,15 @@ fn sample(name: &str) -> PathBuf {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("jxr-fix-test-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("unhdr-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-/// Runs jxr-fix and returns (success, stdout).
+/// Runs unhdr and returns (success, stdout).
 fn run(args: &[&std::ffi::OsStr]) -> (bool, String) {
-    let out = Command::new(exe()).args(args).stdin(Stdio::null()).output().expect("run jxr-fix");
+    let out = Command::new(exe()).args(args).stdin(Stdio::null()).output().expect("run unhdr");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     (out.status.success(), stdout)
 }

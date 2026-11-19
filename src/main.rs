@@ -1,5 +1,6 @@
-//! jxr-fix: repair HDR JXR screenshots (NVIDIA overlay / Game Bar) whose SDR
-//! frame was mislabeled as BT.2020 PQ and then expanded to scRGB.
+//! unhdr: repair NVIDIA captures whose SDR frames were mislabeled as BT.2020
+//! PQ: HDR JXR screenshots (then expanded to scRGB by Windows) and ShadowPlay
+//! HEVC recordings.
 
 mod core;
 mod video;
@@ -8,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-jxr-fix: repair captures whose SDR frames were mislabeled as HDR10
+unhdr: repair captures whose SDR frames were mislabeled as HDR10
 
-Usage: jxr-fix [options] <file.jxr | file.mp4 | folder>...
+Usage: unhdr [options] <file.jxr | file.mp4 | folder>...
 
 Screenshots (.jxr): writes <name>.png (8-bit) and <name>.10bit.png (full
 source depth) next to each JXR, or into --out.

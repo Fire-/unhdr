@@ -108,16 +108,12 @@ Cross-compiles to `x86_64-pc-windows-msvc` with the pinned Rust (mise.toml), `ru
 MSVC CRT / Windows SDK libraries splatted by xwin into `~/code/vendor/xwin-msvc`:
 
 ```sh
-mise run build                   # cargo fetch (network), then an offline --locked release build + sha256
-mise x -- cargo test --release   # color math and video planning tests, run on the host
-mise run build-tests             # Windows build of tests/samples.rs into target/tests
+mise run build   # cargo fetch (network), then an offline --locked release build + sha256
+mise run check   # rustfmt, clippy, and the unit tests that run on the host
 ```
 
-`tests/samples.rs` runs the exe on `samples/`. Its JXR test needs Windows and its video tests
-need ffmpeg (and NVENC for the encode one), so on the Mac they are ignored. To run them all,
-copy `target/tests/x86_64-pc-windows-msvc/release/unhdr.exe`, the `deps/samples-*.exe` next
-to it, and `samples/` into one folder on a Windows PC with ffmpeg on `PATH`, then run
-`samples-<hash>.exe --include-ignored`.
+The end-to-end tests on `samples/` need Windows, ffmpeg, and NVENC; see [AGENTS.md](AGENTS.md)
+for how to run them and for the rest of the development process.
 
 The build is reproducible (same sources give a byte-identical exe) and statically links the C
 runtime, so the exe needs nothing else installed for screenshots.

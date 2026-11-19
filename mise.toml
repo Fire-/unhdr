@@ -1,7 +1,7 @@
 # Cross-compiles unhdr for 64-bit Windows from macOS.
 # Linker: rust-lld (ships with the pinned Rust). CRT/SDK libs: ~/code/vendor/xwin-msvc (see its README).
 [tools]
-rust = { version = "1.99.1", targets = "x86_64-pc-windows-msvc", profile = "minimal" }
+rust = { version = "1.99.1", targets = "x86_64-pc-windows-msvc", profile = "minimal", components = "clippy,rustfmt" }
 
 [env]
 XWIN_SPLAT = "{{env.HOME}}/code/vendor/xwin-msvc/splat"
@@ -34,5 +34,29 @@ run = [
   "cargo test --release --locked --offline --target x86_64-pc-windows-msvc --target-dir target/tests --test samples --no-run",
   "ls target/tests/x86_64-pc-windows-msvc/release/unhdr.exe target/tests/x86_64-pc-windows-msvc/release/deps/samples-*.exe",
 ]
+deny_net = true
+allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]
+
+[tasks.check]
+description = "Gate before every commit: rustfmt, clippy -D warnings for the host and the Windows target, host unit tests (offline)"
+run = [
+  "cargo fmt --check",
+  "cargo clippy --offline --locked --all-targets -- -D warnings",
+  "cargo clippy --offline --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
+  "cargo test --release --offline --locked",
+]
+deny_net = true
+allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]
+
+[tasks.repro]
+description = "Build the release exe twice in fresh target dirs and require identical bytes (run before a release)"
+run = '''
+set -e
+rm -rf target/repro-a target/repro-b
+for d in a b; do cargo build --release --locked --offline --target x86_64-pc-windows-msvc --target-dir target/repro-$d; done
+shasum -a 256 target/repro-a/x86_64-pc-windows-msvc/release/unhdr.exe target/repro-b/x86_64-pc-windows-msvc/release/unhdr.exe
+cmp target/repro-a/x86_64-pc-windows-msvc/release/unhdr.exe target/repro-b/x86_64-pc-windows-msvc/release/unhdr.exe
+echo reproducible
+'''
 deny_net = true
 allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]

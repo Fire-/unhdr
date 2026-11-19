@@ -240,8 +240,11 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
         println!("  exists, not overwriting: {}", dest.display());
         return Ok(Outcome::SkippedExists);
     }
+    let Some(duration) = p.duration else {
+        return Err("ffprobe reports no duration, so frames can't be sampled".into());
+    };
     let times = source_times(path)?;
-    let frames = video::sample(t, path, &p)?;
+    let frames = video::sample(t, path, &p, duration)?;
     let verdict = video::verdict(&frames);
     let hot = frames.iter().filter(|f| f.hot >= video::HOT_SHARE).count();
     let max_hot = frames.iter().map(|f| f.hot).fold(0.0, f64::max);
@@ -253,20 +256,20 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
         max_low * 100.0
     );
     println!(
-        "  source: {} {}x{} {}, {:.1} Mbps, {} frames, {:.1}s, {} audio",
+        "  source: {} {}x{} {}, {} Mbps, {} frames, {duration:.1}s, {} audio",
         p.codec,
         p.width,
         p.height,
         p.pix_fmt,
-        p.video_bitrate.unwrap_or(0) as f64 / 1e6,
+        p.video_bitrate.map_or("?".into(), |b| format!("{:.1}", b as f64 / 1e6)),
         p.frames.map_or("?".into(), |f| f.to_string()),
-        p.duration,
         p.audio_streams
     );
     match verdict {
-        video::Verdict::RealHdr if !o.force => return Ok(Outcome::SkippedHdr),
-        video::Verdict::Unsure if !o.force => return Ok(Outcome::SkippedUnsure),
-        _ => {}
+        video::Verdict::SdrInPq => {}
+        video::Verdict::RealHdr | video::Verdict::Unsure if o.force => {}
+        video::Verdict::RealHdr => return Ok(Outcome::SkippedHdr),
+        video::Verdict::Unsure => return Ok(Outcome::SkippedUnsure),
     }
     let plan = video::Plan::new(&p, video::gop(t, path), video::full_range(&frames));
     println!("  plan: {}", plan.describe());
@@ -279,15 +282,17 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
     tmp.push(".partial");
     let tmp = PathBuf::from(tmp);
     let finish = || -> Result<u64, String> {
-        video::encode(t, path, &tmp, &plan, p.duration)?;
+        video::encode(t, path, &tmp, &plan, duration)?;
         let q = video::probe(t, &tmp)?;
-        if let (Some(a), Some(b)) = (p.frames, q.frames) {
-            if a != b {
-                return Err(format!("frame count changed: {a} in, {b} out"));
-            }
+        if let (Some(a), Some(b)) = (p.frames, q.frames)
+            && a != b
+        {
+            return Err(format!("frame count changed: {a} in, {b} out"));
         }
-        if (q.duration - p.duration).abs() > 0.5 {
-            return Err(format!("duration changed: {:.2}s in, {:.2}s out", p.duration, q.duration));
+        match q.duration {
+            Some(out) if (out - duration).abs() <= 0.5 => {}
+            Some(out) => return Err(format!("duration changed: {duration:.2}s in, {out:.2}s out")),
+            None => return Err("output has no duration".into()),
         }
         let f = std::fs::File::options().write(true).open(&tmp).map_err(|e| format!("open output: {e}"))?;
         f.set_times(times).map_err(|e| format!("set file times: {e}"))?;
@@ -419,10 +424,12 @@ mod platform {
 
     impl Decoder {
         pub fn new() -> Result<Self, String> {
+            // SAFETY: COM calls with no caller-owned pointers. COM stays initialized for the
+            // life of the process, which outlives the factory.
             unsafe {
                 CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(|e| format!("COM init: {e}"))?;
-                let factory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| format!("WIC factory: {e}"))?;
+                let factory =
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| format!("WIC factory: {e}"))?;
                 Ok(Self { factory })
             }
         }
@@ -431,6 +438,8 @@ mod platform {
             fn wic(what: &'static str) -> impl Fn(windows::core::Error) -> String {
                 move |e| format!("{what}: {e}")
             }
+            // SAFETY: the WIC calls take only owned interfaces, plain values, and locals that
+            // outlive them; the buffer cast is justified where it happens.
             unsafe {
                 let decoder = self
                     .factory
@@ -444,9 +453,19 @@ mod platform {
                 let (mut width, mut height) = (0u32, 0u32);
                 frame.GetSize(&mut width, &mut height).map_err(wic("size"))?;
                 let conv = self.factory.CreateFormatConverter().map_err(wic("converter"))?;
-                conv.Initialize(&frame, &GUID_WICPixelFormat128bppRGBAFloat, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
-                    .map_err(wic("convert"))?;
+                conv.Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat128bppRGBAFloat,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .map_err(wic("convert"))?;
                 let mut rgba = vec![0f32; width as usize * height as usize * 4];
+                // The byte view covers exactly rgba's allocation and borrows it exclusively until
+                // CopyPixels returns; u8 has alignment 1 and every bit pattern is a valid f32. The
+                // stride is width * 16: four f32 channels per pixel.
                 let bytes = std::slice::from_raw_parts_mut(rgba.as_mut_ptr().cast::<u8>(), rgba.len() * 4);
                 conv.CopyPixels(std::ptr::null(), width * 16, bytes).map_err(wic("decode"))?;
                 Ok(Decoded { width, height, rgba })
@@ -458,6 +477,7 @@ mod platform {
     /// double-click (it then owns its console alone).
     pub fn pause_if_own_console() {
         let mut ids = [0u32; 2];
+        // SAFETY: the API writes at most ids.len() entries into the slice it is given.
         let n = unsafe { windows::Win32::System::Console::GetConsoleProcessList(&mut ids) };
         if n == 1 {
             println!("\nPress Enter to close.");

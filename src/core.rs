@@ -60,13 +60,11 @@ pub fn convert(src: &[f32], stride: usize) -> (Vec<f32>, u64) {
             .map(|(dst, src)| {
                 s.spawn(move || {
                     let mut neg = 0u64;
-                    for (d, p) in dst.chunks_exact_mut(3).zip(src.chunks_exact(stride)) {
+                    for (d, p) in dst.as_chunks_mut::<3>().0.iter_mut().zip(src.chunks_exact(stride)) {
                         let l = scrgb_to_lin2020([p[0], p[1], p[2]]);
                         // JXR stores half floats, so allow rounding noise around zero.
                         neg += l.iter().filter(|&&v| v < -1e-5).count() as u64;
-                        d[0] = pq_encode(l[0]) as f32;
-                        d[1] = pq_encode(l[1]) as f32;
-                        d[2] = pq_encode(l[2]) as f32;
+                        *d = l.map(|v| pq_encode(v) as f32);
                     }
                     neg
                 })
@@ -95,7 +93,7 @@ pub struct Stats {
 pub fn analyze(code: &[f32], out_of_gamut_channels: u64) -> Stats {
     let pixels = code.len() / 3;
     let (mut peak, mut bright) = (0u64, 0u64);
-    for p in code.chunks_exact(3) {
+    for p in code.as_chunks::<3>().0 {
         let m = p[0].max(p[1]).max(p[2]);
         peak += (m >= 0.98) as u64;
         bright += (m >= 0.75) as u64;
@@ -137,11 +135,7 @@ pub const MAX_OUT_OF_GAMUT: f64 = 0.001;
 pub const MIN_GRID_SHARE: f64 = 0.5;
 
 pub fn classify(s: &Stats) -> Kind {
-    if s.peak >= MIN_PEAK_SHARE && s.out_of_gamut <= MAX_OUT_OF_GAMUT {
-        Kind::SdrInPq
-    } else {
-        Kind::RealHdr
-    }
+    if s.peak >= MIN_PEAK_SHARE && s.out_of_gamut <= MAX_OUT_OF_GAMUT { Kind::SdrInPq } else { Kind::RealHdr }
 }
 
 /// Bit depth of the original signal, if the code values sit on a clean grid.
@@ -160,10 +154,7 @@ pub fn source_bits(s: &Stats) -> Option<u8> {
 /// replication; anything else is stored at full 16-bit precision.
 pub fn to_png_samples(code: &[f32], bits: Option<u8>) -> (png::BitDepth, Vec<u8>) {
     match bits {
-        Some(8) => (
-            png::BitDepth::Eight,
-            code.iter().map(|&c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect(),
-        ),
+        Some(8) => (png::BitDepth::Eight, code.iter().map(|&c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect()),
         Some(b) => {
             let max = ((1u32 << b) - 1) as f32;
             let (up, down) = (16 - b as u32, 2 * b as u32 - 16);
@@ -217,9 +208,10 @@ mod tests {
         ((ep - c1).max(0.0) / (c2 - c3 * ep)).powf(1.0 / m1)
     }
 
+    // The cofactor formula is written in terms of row and column indices.
+    #[allow(clippy::needless_range_loop)]
     fn invert(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
         let mut r = [[0f64; 3]; 3];
         for i in 0..3 {

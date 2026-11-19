@@ -19,6 +19,9 @@ features = [
     "Win32_System_Console",
 ]
 
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
 [profile.release]
 opt-level = 3
 lto = true

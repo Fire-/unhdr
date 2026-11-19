@@ -41,10 +41,9 @@ impl Tools {
         let dir = match over {
             Some(p) if p.is_dir() => Some(p.to_path_buf()),
             Some(p) => p.parent().map(Path::to_path_buf),
-            None => std::env::current_exe()
-                .ok()
-                .and_then(|e| e.parent().map(Path::to_path_buf))
-                .filter(|d| d.join(exe("ffmpeg")).is_file()),
+            None => {
+                std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).filter(|d| d.join(exe("ffmpeg")).is_file())
+            }
         };
         match dir {
             Some(d) => Tools { ffmpeg: d.join(exe("ffmpeg")), ffprobe: d.join(exe("ffprobe")) },
@@ -55,10 +54,7 @@ impl Tools {
 
 /// Parses ffprobe's `-of flat` output (`a.b.c="value"` lines).
 pub fn parse_flat(s: &str) -> HashMap<String, String> {
-    s.lines()
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()))
-        .collect()
+    s.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string())).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -68,7 +64,8 @@ pub struct Probe {
     pub transfer: String,
     pub width: u32,
     pub height: u32,
-    pub duration: f64,
+    /// Container duration in seconds; `None` when ffprobe reports none.
+    pub duration: Option<f64>,
     pub video_bitrate: Option<u64>,
     pub frames: Option<u64>,
     pub audio_streams: usize,
@@ -105,7 +102,7 @@ pub fn probe_from_flat(m: &HashMap<String, String>) -> Option<Probe> {
         transfer: get("color_transfer"),
         width: num("width")? as u32,
         height: num("height")? as u32,
-        duration: m.get("format.duration").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+        duration: m.get("format.duration").and_then(|v| v.parse::<f64>().ok()).filter(|&d| d > 0.0),
         video_bitrate: num("bit_rate").or(format_bitrate.map(|b| b.saturating_sub(audio_bitrate))),
         frames: num("nb_frames"),
         audio_streams,
@@ -185,20 +182,20 @@ fn sample_frame(t: &Tools, path: &Path, at: f64, w: u32, h: u32) -> Result<Optio
     if bytes.len() != w as usize * h as usize * 2 {
         return Err(format!("frame at {at:.1}s: got {} bytes, expected {}", bytes.len(), w as usize * h as usize * 2));
     }
-    let luma: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let luma: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
     Ok(Some(frame_stats(&luma, hot_code())))
 }
 
 /// Seek targets spread evenly over the clip. The last frame starts one frame
 /// before the end, and on very short clips a seek past it finds nothing.
-pub fn sample_times(p: &Probe) -> Vec<f64> {
-    let frame = p.frames.filter(|&n| n > 0).map_or(0.0, |n| p.duration / n as f64);
-    let last = (p.duration - 2.0 * frame).max(0.0);
-    (0..SAMPLES).map(|i| (p.duration * (i as f64 + 0.5) / SAMPLES as f64).min(last)).collect()
+pub fn sample_times(duration: f64, frames: Option<u64>) -> Vec<f64> {
+    let frame = frames.filter(|&n| n > 0).map_or(0.0, |n| duration / n as f64);
+    let last = (duration - 2.0 * frame).max(0.0);
+    (0..SAMPLES).map(|i| (duration * (i as f64 + 0.5) / SAMPLES as f64).min(last)).collect()
 }
 
-pub fn sample(t: &Tools, path: &Path, p: &Probe) -> Result<Vec<FrameStats>, String> {
-    let times = sample_times(p);
+pub fn sample(t: &Tools, path: &Path, p: &Probe, duration: f64) -> Result<Vec<FrameStats>, String> {
+    let times = sample_times(duration, p.frames);
     let mut results: Vec<Result<Option<FrameStats>, String>> = Vec::new();
     // Four decoders at once: each 4K frame is 16 MB and seeking dominates.
     for chunk in times.chunks(4) {
@@ -272,12 +269,7 @@ impl Plan {
     pub fn args(&self) -> Vec<String> {
         let irange = if self.full_range { "pc" } else { "tv" };
         let b = self.bitrate;
-        let mut a: Vec<String> = [
-            "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
-            "-vf",
-        ]
-        .map(String::from)
-        .to_vec();
+        let mut a: Vec<String> = ["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0", "-vf"].map(String::from).to_vec();
         // Only the YCbCr matrix is wrong: the pixels are BT.709 SDR already.
         a.push(format!(
             "colorspace=all=bt709:ispace=bt2020ncl:iprimaries=bt709:itrc=bt709:irange={irange}:range=tv:format=yuv420p:dither=fsb"
@@ -319,11 +311,7 @@ impl Progress {
             return None;
         }
         self.last = Some(shown);
-        Some(if self.tty {
-            format!("\r  encoding {shown:5.1}%  {speed:>7}   ")
-        } else {
-            format!("  encoding {shown:3.0}%  {speed}\n")
-        })
+        Some(if self.tty { format!("\r  encoding {shown:5.1}%  {speed:>7}   ") } else { format!("  encoding {shown:3.0}%  {speed}\n") })
     }
 }
 
@@ -345,7 +333,7 @@ pub fn encode(t: &Tools, src: &Path, dest: &Path, plan: &Plan, duration: f64) ->
         if let Some(v) = line.strip_prefix("speed=") {
             speed = v.trim().to_string();
         } else if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
-            let pct = if duration > 0.0 { (us / 1e6 / duration * 100.0).clamp(0.0, 100.0) } else { 0.0 };
+            let pct = (us / 1e6 / duration * 100.0).clamp(0.0, 100.0);
             if let Some(s) = progress.update(pct, &speed) {
                 print!("{s}");
                 let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -389,7 +377,15 @@ format.bit_rate="72016950"
         assert!(p.pq_tagged());
         assert_eq!((p.width, p.height, p.frames, p.audio_streams), (3840, 2160, Some(43199), 2));
         assert_eq!(p.video_bitrate, Some(71_690_054));
-        assert!((p.duration - 360.063208).abs() < 1e-9);
+        assert!((p.duration.unwrap() - 360.063208).abs() < 1e-9);
+    }
+
+    #[test]
+    fn missing_duration_is_none() {
+        let p = probe_from_flat(&parse_flat(&FLAT.replace("format.duration=\"360.063208\"\n", ""))).unwrap();
+        assert_eq!(p.duration, None);
+        let p = probe_from_flat(&parse_flat(&FLAT.replace("360.063208", "N/A"))).unwrap();
+        assert_eq!(p.duration, None);
     }
 
     #[test]
@@ -411,14 +407,12 @@ format.bit_rate="72016950"
 
     #[test]
     fn sample_times_stay_before_the_last_frame() {
-        let mut p = probe_from_flat(&parse_flat(FLAT)).unwrap();
-        let t = sample_times(&p);
+        let t = sample_times(360.063208, Some(43199));
         assert_eq!(t.len(), SAMPLES);
         assert!((t[0] - 360.063208 / 32.0).abs() < 1e-9);
         // 30 frames at 120 fps: the even spread would put the last seek past
         // the last frame's start.
-        (p.duration, p.frames) = (0.25, Some(30));
-        let t = sample_times(&p);
+        let t = sample_times(0.25, Some(30));
         assert!(t.iter().all(|&x| x <= 0.25 - 2.0 / 120.0 + 1e-9), "{t:?}");
         assert!(t.windows(2).all(|w| w[0] <= w[1]));
     }
@@ -444,10 +438,7 @@ format.bit_rate="72016950"
     #[test]
     fn progress_dedupes_and_steps_by_ten_off_console() {
         let mut p = Progress::new(false);
-        let lines: Vec<String> = [0.0, 0.0, 4.9, 10.0, 10.2, 55.0, 100.0, 100.0]
-            .iter()
-            .filter_map(|&pct| p.update(pct, "0.9x"))
-            .collect();
+        let lines: Vec<String> = [0.0, 0.0, 4.9, 10.0, 10.2, 55.0, 100.0, 100.0].iter().filter_map(|&pct| p.update(pct, "0.9x")).collect();
         assert_eq!(lines, ["  encoding   0%  0.9x\n", "  encoding  10%  0.9x\n", "  encoding  50%  0.9x\n", "  encoding 100%  0.9x\n"]);
         let mut t = Progress::new(true);
         assert!(t.update(12.34, "1x").unwrap().starts_with("\r  encoding  12.3%"));

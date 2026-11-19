@@ -8,6 +8,59 @@ rather than tone-mapping, so the output holds the original frame.
 Genuine HDR captures are detected and skipped: in a mislabeled frame every full-white pixel
 (HUD text, UI) lands at 10,000 nits, which real HDR output practically never does.
 
+## Am I affected?
+
+It happens when a game renders SDR while Windows HDR is on and the NVIDIA overlay captures it as
+HDR. Symptoms:
+
+- **Screenshots** (`.jxr`): blown-out highlights and neon colors in the Photos app or any HDR
+  viewer.
+- **Recordings** (`.mp4`): washed out, too red or too bright in players and on upload. Games
+  that really output HDR (Control, for example) record correctly and play fine.
+
+| | Broken capture | After jxr-fix |
+|---|---|---|
+| Screenshot (Fortnite) | ![broken screenshot](docs/img/screenshot-broken.jpg) | ![fixed screenshot](docs/img/screenshot-fixed.jpg) |
+| Recording (Marvel Rivals) | ![broken recording](docs/img/video-broken.jpg) | ![fixed recording](docs/img/video-fixed.jpg) |
+
+For recordings, check the video stream's tags:
+
+```
+ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,pix_fmt,color_range,color_space,color_transfer,color_primaries -of default=nw=1 clip.mp4
+```
+
+A normal SDR recording is 8-bit H.264 tagged BT.709:
+
+```
+codec_name=h264
+profile=High
+pix_fmt=yuv420p
+color_range=tv
+color_space=bt709
+color_transfer=bt709
+color_primaries=bt709
+```
+
+Both a mislabeled recording and a genuine HDR one look like this:
+
+```
+codec_name=hevc
+profile=Main 10
+pix_fmt=yuv420p10le
+color_range=pc
+color_space=bt2020nc
+color_transfer=smpte2084
+color_primaries=bt2020
+```
+
+The tags are identical, so they only tell you a file *might* be affected. The difference is in
+the pictures: `jxr-fix --dry-run <folder>` samples each HDR-tagged file and reports
+`SdrInPq` (mislabeled, will be fixed) or `RealHdr` (left alone) without writing anything.
+`samples/` holds a small cropped example of each: `broken-fortnite.jxr`,
+`broken-marvel-rivals.mp4`, and `real-hdr-control.mp4` (frame below).
+
+![genuine HDR recording, Control](docs/img/video-real-hdr.jpg)
+
 ## Use (Windows x64)
 
 Drag files or folders onto `jxr-fix.exe`, or:
@@ -39,9 +92,11 @@ frame count and duration are checked before the output is kept.
 Videos need `ffmpeg` and `ffprobe` (5.1 or newer, with the `colorspace` filter and NVENC):
 next to `jxr-fix.exe`, on `PATH`, or given with `--ffmpeg`. The Windows builds from
 [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest) have both: unzip
-`ffmpeg-master-latest-win64-gpl.zip` (or the `lgpl` one) and copy `bin\ffmpeg.exe` and
+`ffmpeg-n8.1-latest-win64-gpl-8.1.zip` (or the `lgpl` one) and copy `bin\ffmpeg.exe` and
 `bin\ffprobe.exe` next to `jxr-fix.exe`. Encoding uses NVENC, so it needs an
-NVIDIA GPU, which ShadowPlay users have. A 6-minute 4K120 clip takes about 7.5 minutes on an
+NVIDIA GPU, which ShadowPlay users have. The `master` and 9.x builds use NVENC API 13.1, which
+needs NVIDIA driver 610 or newer; with an older driver they fail with "Driver does not support
+the required nvenc API version", and the 8.1 build works. A 6-minute 4K120 clip takes about 7.5 minutes on an
 RTX 3090.
 
 Why not keep 10-bit: the source's extra precision is SDR precision, not extra range, and VLC 3
@@ -55,7 +110,14 @@ MSVC CRT / Windows SDK libraries splatted by xwin into `~/code/vendor/xwin-msvc`
 ```sh
 mise run build                   # cargo fetch (network), then an offline --locked release build + sha256
 mise x -- cargo test --release   # color math and video planning tests, run on the host
+mise run build-tests             # Windows build of tests/samples.rs into target/tests
 ```
+
+`tests/samples.rs` runs the exe on `samples/`. Its JXR test needs Windows and its video tests
+need ffmpeg (and NVENC for the encode one), so on the Mac they are ignored. To run them all,
+copy `target/tests/x86_64-pc-windows-msvc/release/jxr-fix.exe`, the `deps/samples-*.exe` next
+to it, and `samples/` into one folder on a Windows PC with ffmpeg on `PATH`, then run
+`samples-<hash>.exe --include-ignored`.
 
 The build is reproducible (same sources give a byte-identical exe) and statically links the C
 runtime, so the exe needs nothing else installed for screenshots.

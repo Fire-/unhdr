@@ -26,3 +26,13 @@ run = [
 ]
 deny_net = true
 allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]
+
+[tasks.build-tests]
+description = "Offline Windows build of the sample tests into target/tests (test builds ignore panic=abort, so they get their own jxr-fix.exe)"
+depends = ["fetch"]
+run = [
+  "cargo test --release --locked --offline --target x86_64-pc-windows-msvc --target-dir target/tests --test samples --no-run",
+  "ls target/tests/x86_64-pc-windows-msvc/release/jxr-fix.exe target/tests/x86_64-pc-windows-msvc/release/deps/samples-*.exe",
+]
+deny_net = true
+allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]

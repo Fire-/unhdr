@@ -71,6 +71,8 @@ unhdr [--dry-run] [--force] [--overwrite] [-d 8|full|both] [-o <dir>] [--ffmpeg 
 
 Outputs copy the source's created/modified/accessed times so they sort next to it. Sources are
 never modified, and existing outputs are not overwritten without `--overwrite`.
+`unhdr --version` shows the version and the commit the exe was built from; include it in bug
+reports.
 
 ### Screenshots (`.jxr`)
 

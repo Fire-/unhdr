@@ -31,8 +31,14 @@ Options:
   -f, --force         Convert even files that look like genuine HDR
       --overwrite     Replace existing outputs
       --ffmpeg <path> ffmpeg.exe, or the folder holding ffmpeg and ffprobe
+  -V, --version       Show the version and the commit it was built from
   -h, --help          Show this help
 ";
+
+/// `UNHDR_COMMIT` is set by the mise build tasks (`git describe --always --dirty`).
+fn version() -> String {
+    format!("unhdr {} ({})", env!("CARGO_PKG_VERSION"), option_env!("UNHDR_COMMIT").unwrap_or("commit unknown"))
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Depth {
     Eight,
@@ -47,15 +53,26 @@ struct Opts {
     force: bool,
     overwrite: bool,
     ffmpeg: Option<PathBuf>,
+    version: bool,
     inputs: Vec<PathBuf>,
 }
 
 fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts { out: None, depth: Depth::Both, dry_run: false, force: false, overwrite: false, ffmpeg: None, inputs: vec![] };
+    let mut o = Opts {
+        out: None,
+        depth: Depth::Both,
+        dry_run: false,
+        force: false,
+        overwrite: false,
+        ffmpeg: None,
+        version: false,
+        inputs: vec![],
+    };
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("-h" | "--help") => return Err(String::new()),
+            Some("-V" | "--version") => o.version = true,
             Some("-n" | "--dry-run") => o.dry_run = true,
             Some("-f" | "--force") => o.force = true,
             Some("--overwrite") => o.overwrite = true,
@@ -77,7 +94,7 @@ fn parse_args() -> Result<Opts, String> {
             _ => o.inputs.push(a.into()),
         }
     }
-    if o.inputs.is_empty() {
+    if o.inputs.is_empty() && !o.version {
         return Err(String::new());
     }
     Ok(o)
@@ -320,10 +337,14 @@ fn run() -> ExitCode {
             if !e.is_empty() {
                 eprintln!("error: {e}\n");
             }
-            eprint!("{USAGE}");
+            eprint!("{}\n\n{USAGE}", version());
             return ExitCode::from(2);
         }
     };
+    if o.version {
+        println!("{}", version());
+        return ExitCode::SUCCESS;
+    }
     let mut files = vec![];
     for p in &o.inputs {
         if let Err(e) = collect(p, &mut files) {

@@ -9,7 +9,8 @@ CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "rust-lld"
 # crt-static: link the C runtime into the exe so it needs no VC++ redistributable.
 # 4099: Microsoft ships the CRT without its PDBs; harmless missing-debug-info warnings.
 # /Brepro + /DEBUG:NONE: no PDB (its random GUID ends up in the exe) and a hash-based PE
-# timestamp, so identical sources give a byte-identical exe.
+# timestamp, so identical sources give a byte-identical exe. The build tasks embed the commit
+# (UNHDR_COMMIT, shown by --version), so the bytes are identical per commit.
 CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-Ctarget-feature=+crt-static -Clink-arg=/ignore:4099 -Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE -Lnative={{env.XWIN_SPLAT}}/crt/lib/x86_64 -Lnative={{env.XWIN_SPLAT}}/sdk/lib/um/x86_64 -Lnative={{env.XWIN_SPLAT}}/sdk/lib/ucrt/x86_64"
 
 [tasks.fetch]
@@ -21,7 +22,7 @@ allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"
 description = "Offline release build; exe lands in target/x86_64-pc-windows-msvc/release/"
 depends = ["fetch"]
 run = [
-  "cargo build --release --locked --offline --target x86_64-pc-windows-msvc",
+  "UNHDR_COMMIT=$(git describe --always --dirty --abbrev=12) cargo build --release --locked --offline --target x86_64-pc-windows-msvc",
   "shasum -a 256 target/x86_64-pc-windows-msvc/release/unhdr.exe",
 ]
 deny_net = true
@@ -31,7 +32,7 @@ allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"
 description = "Offline Windows build of the sample tests into target/tests (test builds ignore panic=abort, so they get their own unhdr.exe)"
 depends = ["fetch"]
 run = [
-  "cargo test --release --locked --offline --target x86_64-pc-windows-msvc --target-dir target/tests --test samples --no-run",
+  "UNHDR_COMMIT=$(git describe --always --dirty --abbrev=12) cargo test --release --locked --offline --target x86_64-pc-windows-msvc --target-dir target/tests --test samples --no-run",
   "ls target/tests/x86_64-pc-windows-msvc/release/unhdr.exe target/tests/x86_64-pc-windows-msvc/release/deps/samples-*.exe",
 ]
 deny_net = true
@@ -52,6 +53,7 @@ allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"
 description = "Build the release exe twice in fresh target dirs and require identical bytes (run before a release)"
 run = '''
 set -e
+export UNHDR_COMMIT=$(git describe --always --dirty --abbrev=12)
 rm -rf target/repro-a target/repro-b
 for d in a b; do cargo build --release --locked --offline --target x86_64-pc-windows-msvc --target-dir target/repro-$d; done
 shasum -a 256 target/repro-a/x86_64-pc-windows-msvc/release/unhdr.exe target/repro-b/x86_64-pc-windows-msvc/release/unhdr.exe

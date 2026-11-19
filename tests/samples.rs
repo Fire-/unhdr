@@ -46,6 +46,13 @@ fn dry_run(name: &str) -> String {
 }
 
 #[test]
+fn version_names_the_package() {
+    let (ok, out) = run(&["--version".as_ref()]);
+    assert!(ok, "{out}");
+    assert!(out.starts_with(concat!("unhdr ", env!("CARGO_PKG_VERSION"), " (")), "{out}");
+}
+
+#[test]
 #[cfg_attr(not(windows), ignore = "JXR decoding needs Windows")]
 fn screenshot_is_detected_and_fixed() {
     let out = dry_run("broken-fortnite.jxr");

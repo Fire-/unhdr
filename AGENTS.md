@@ -57,7 +57,8 @@ The pre-commit hook runs `mise run check`. Enable it once per clone with
   and `samples/` in one scratch folder on a Windows PC with ffmpeg on `PATH`, run
   `samples-<hash>.exe --include-ignored --test-threads 1`, then delete the folder.
 - Run the sample tests for any change to decoding, detection, encoding, or CLI output.
-- Report what ran, what failed, and what was skipped. If the Windows tests could not run
+- Report what ran, what failed, and what was skipped, with the tested exe's `--version` line
+  (it names the commit; `-dirty` means uncommitted changes). If the Windows tests could not run
   (test PC asleep or unreachable), say "not run", never "passed".
 - Write a failing test first for logic bugs, at the lowest layer that shows the bug. Extend an
   existing test before adding a new one. No sleeps or retries in tests.

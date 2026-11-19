@@ -165,7 +165,8 @@ pub fn frame_stats(luma: &[u16], hot_code: u16) -> FrameStats {
     FrameStats { hot: hot / n, below_black: low / n }
 }
 
-fn sample_frame(t: &Tools, path: &Path, at: f64, w: u32, h: u32) -> Result<FrameStats, String> {
+/// `Ok(None)` when ffmpeg finds no frame at or after `at`.
+fn sample_frame(t: &Tools, path: &Path, at: f64, w: u32, h: u32) -> Result<Option<FrameStats>, String> {
     let mut child = Command::new(&t.ffmpeg)
         .args(["-nostdin", "-v", "error", "-ss", &format!("{at:.3}"), "-i"])
         .arg(path)
@@ -178,16 +179,27 @@ fn sample_frame(t: &Tools, path: &Path, at: f64, w: u32, h: u32) -> Result<Frame
     let mut bytes = Vec::with_capacity(w as usize * h as usize * 2);
     child.stdout.take().expect("piped").read_to_end(&mut bytes).map_err(|e| format!("read frame: {e}"))?;
     let _ = child.wait();
+    if bytes.is_empty() {
+        return Ok(None);
+    }
     if bytes.len() != w as usize * h as usize * 2 {
         return Err(format!("frame at {at:.1}s: got {} bytes, expected {}", bytes.len(), w as usize * h as usize * 2));
     }
     let luma: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-    Ok(frame_stats(&luma, hot_code()))
+    Ok(Some(frame_stats(&luma, hot_code())))
+}
+
+/// Seek targets spread evenly over the clip. The last frame starts one frame
+/// before the end, and on very short clips a seek past it finds nothing.
+pub fn sample_times(p: &Probe) -> Vec<f64> {
+    let frame = p.frames.filter(|&n| n > 0).map_or(0.0, |n| p.duration / n as f64);
+    let last = (p.duration - 2.0 * frame).max(0.0);
+    (0..SAMPLES).map(|i| (p.duration * (i as f64 + 0.5) / SAMPLES as f64).min(last)).collect()
 }
 
 pub fn sample(t: &Tools, path: &Path, p: &Probe) -> Result<Vec<FrameStats>, String> {
-    let times: Vec<f64> = (0..SAMPLES).map(|i| p.duration * (i as f64 + 0.5) / SAMPLES as f64).collect();
-    let mut results: Vec<Result<FrameStats, String>> = Vec::new();
+    let times = sample_times(p);
+    let mut results: Vec<Result<Option<FrameStats>, String>> = Vec::new();
     // Four decoders at once: each 4K frame is 16 MB and seeking dominates.
     for chunk in times.chunks(4) {
         std::thread::scope(|s| {
@@ -195,7 +207,11 @@ pub fn sample(t: &Tools, path: &Path, p: &Probe) -> Result<Vec<FrameStats>, Stri
             results.extend(hs.into_iter().map(|h| h.join().expect("sampler panicked")));
         });
     }
-    results.into_iter().collect()
+    let frames: Vec<FrameStats> = results.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect();
+    if frames.len() < SAMPLES / 2 {
+        return Err(format!("only {} of {SAMPLES} sampled frames decoded", frames.len()));
+    }
+    Ok(frames)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,6 +407,20 @@ format.bit_rate="72016950"
         }
         assert_eq!(gop_from_flags(&s), Some(30));
         assert_eq!(gop_from_flags("K__\n___\n"), None);
+    }
+
+    #[test]
+    fn sample_times_stay_before_the_last_frame() {
+        let mut p = probe_from_flat(&parse_flat(FLAT)).unwrap();
+        let t = sample_times(&p);
+        assert_eq!(t.len(), SAMPLES);
+        assert!((t[0] - 360.063208 / 32.0).abs() < 1e-9);
+        // 30 frames at 120 fps: the even spread would put the last seek past
+        // the last frame's start.
+        (p.duration, p.frames) = (0.25, Some(30));
+        let t = sample_times(&p);
+        assert!(t.iter().all(|&x| x <= 0.25 - 2.0 / 120.0 + 1e-9), "{t:?}");
+        assert!(t.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]

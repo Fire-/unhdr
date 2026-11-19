@@ -136,12 +136,12 @@ fn outputs(dir: &Path, stem: &str, src_bits: Option<u8>, depth: Depth) -> Vec<Ou
     v
 }
 
-fn write_one(img: &Decoded, code: &[f32], out: &Output, times: std::fs::FileTimes) -> Result<(), String> {
+fn write_one(size: (u32, u32), code: &[f32], out: &Output, times: std::fs::FileTimes) -> Result<(), String> {
     let (depth, samples) = core::to_png_samples(code, out.bits);
     let sbit = out.bits.filter(|&b| b != 8);
     let tmp = out.dest.with_extension("png.partial");
     let file = std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    let res = core::write_png(std::io::BufWriter::new(&file), img.width, img.height, depth, sbit, &samples)
+    let res = core::write_png(std::io::BufWriter::new(&file), size.0, size.1, depth, sbit, &samples)
         .map_err(|e| format!("write png: {e}"))
         .and_then(|_| file.set_times(times).map_err(|e| format!("set file times: {e}")));
     drop(file);
@@ -168,8 +168,10 @@ fn source_times(path: &Path) -> Result<std::fs::FileTimes, String> {
 
 fn process(dec: &platform::Decoder, path: &Path, o: &Opts) -> Result<Outcome, String> {
     let times = source_times(path)?;
-    let img = dec.decode(path)?;
-    let (code, neg) = core::convert(&img.rgba, 4);
+    let Decoded { width, height, rgba } = dec.decode(path)?;
+    let (code, neg) = core::convert(&rgba, 4);
+    // The float source is the largest buffer; free it before the PNG samples are built.
+    drop(rgba);
     let stats = core::analyze(&code, neg);
     let kind = core::classify(&stats);
     let bits = core::source_bits(&stats);
@@ -207,7 +209,7 @@ fn process(dec: &platform::Decoder, path: &Path, o: &Opts) -> Result<Outcome, St
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     for out in &todo {
-        write_one(&img, &code, out, times)?;
+        write_one((width, height), &code, out, times)?;
         let size = std::fs::metadata(&out.dest).map(|m| m.len()).unwrap_or(0);
         println!("  wrote {} ({:.1} MB)", out.dest.display(), size as f64 / 1e6);
     }

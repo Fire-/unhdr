@@ -1,10 +1,10 @@
 # unhdr: agent rules
 
-unhdr repairs NVIDIA captures whose SDR frames were mislabeled as HDR10: JXR screenshots
+unhdr fixes NVIDIA captures whose SDR frames were mislabeled as HDR10: JXR screenshots
 (decoded with Windows Imaging Component) and ShadowPlay mp4 recordings (re-encoded with
-ffmpeg/NVENC). The fix undoes the mislabel exactly; it never tone-maps. Genuine HDR is
+ffmpeg/NVENC). The fix undoes the mislabel exactly; it never tone-maps. Real HDR is
 detected and left alone. The Windows x64 exe is cross-compiled from macOS and the build is
-reproducible: the same sources give a byte-identical exe.
+reproducible: the same commit gives a byte-identical exe.
 
 ## Glossary
 
@@ -12,14 +12,15 @@ reproducible: the same sources give a byte-identical exe.
 - **HDR10**: BT.2020 primaries + PQ. "Mislabeled" means SDR BT.709 pictures tagged or
   converted as HDR10, so SDR white lands at 10,000 nits.
 - **scRGB**: Windows' linear BT.709 float format, 1.0 = 80 nits. HDR JXR screenshots store it.
-- **SdrInPq / RealHdr / Unsure**: the detection verdicts (core.rs for JXR, video.rs for mp4).
+- **SdrInPq / RealHdr / Unsure**: the detection verdicts (core.rs for JXR, video.rs for mp4),
+  shown to users as "mislabeled SDR", "real HDR", and "uncertain". Unsure exists only for mp4.
 
 ## Ways to hurt yourself
 
 1. Never modify input captures, and never write into fire's real capture folders
    (their `Videos\Captures` folders) except as the explicit output of a fix fire asked for.
-2. Builds never touch the network: `fetch` is the only networked task; everything else is
-   `--locked --offline` with `deny_net`.
+2. Compiling never touches the network. `fetch` is the only networked step; `build` and
+   `build-tests` run it first, and every compile is `--locked --offline` with `deny_net`.
 3. Don't bump the pinned Rust (mise.toml), the xwin CRT/SDK, or crate versions without saying
    so: each changes the exe's bytes. Run `mise run repro` after any such change.
 4. On the Windows test PC: work only in a scratch folder you create, delete it when done,
@@ -40,9 +41,10 @@ A change to colour handling or detection must cover both the JXR path and the mp
 | Task | What |
 |---|---|
 | `mise run fetch` | Download crate sources (the only networked task) |
-| `mise run build` | Offline release build, prints the exe's sha256 |
-| `mise run check` | rustfmt, clippy `-D warnings` (host + Windows target), host unit tests |
-| `mise run build-tests` | Windows build of `tests/samples.rs` into `target/tests` |
+| `mise run build` | Fetch, then offline release build; prints the exe's sha256 |
+| `mise run check` | rustfmt, clippy `-D warnings` (host + Windows target), host tests |
+| `mise run build-tests` | Fetch, then Windows build of `tests/samples.rs` into `target/tests` |
+| `mise run samples` | The sample tests macOS can run (video detection; needs ffmpeg on `PATH`) |
 | `mise run repro` | Two fresh builds must be byte-identical; run before a release |
 
 The pre-commit hook runs `mise run check`. Enable it once per clone with
@@ -52,10 +54,11 @@ The pre-commit hook runs `mise run check`. Enable it once per clone with
 
 - `mise run check` before every commit. It is proof for the host-testable logic only.
 - `tests/samples.rs` needs Windows (JXR), ffmpeg and ffprobe (video), and NVENC
-  (`mislabeled_video_is_reencoded`), so it is ignored on the Mac. To run it, put
-  `target/tests/x86_64-pc-windows-msvc/release/unhdr.exe`, the `deps/samples-*.exe` next to it,
-  and `samples/` in one scratch folder on a Windows PC with ffmpeg on `PATH`, run
-  `samples-<hash>.exe --include-ignored --test-threads 1`, then delete the folder.
+  (`mislabeled_video_is_reencoded`). `mise run samples` runs the video detection tests on the
+  Mac. For the full set, copy `target/tests/x86_64-pc-windows-msvc/release/unhdr.exe`,
+  `deps/samples-*.exe` from that same folder, and `samples/` side by side into one scratch
+  folder on a Windows PC with ffmpeg on `PATH`, run `samples-<hash>.exe --include-ignored
+  --test-threads 1`, then delete the folder.
 - Run the sample tests for any change to decoding, detection, encoding, or CLI output.
 - Report what ran, what failed, and what was skipped, with the tested exe's `--version` line
   (it names the commit; `-dirty` means uncommitted changes). If the Windows tests could not run

@@ -122,8 +122,17 @@ pub fn analyze(code: &[f32], out_of_gamut_channels: u64) -> Stats {
 pub enum Kind {
     /// An SDR frame whose code values were read as BT.2020 PQ. Fixable exactly.
     SdrInPq,
-    /// Looks like genuine HDR content; this tool would wreck it.
+    /// Looks like real HDR content; this tool would wreck it.
     RealHdr,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::SdrInPq => "mislabeled SDR",
+            Kind::RealHdr => "real HDR",
+        }
+    }
 }
 
 /// Decision thresholds. An SDR frame read as PQ puts every full-white pixel

@@ -50,6 +50,14 @@ impl Tools {
             None => Tools { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into() },
         }
     }
+
+    /// Fails when either tool can't be started or doesn't run.
+    pub fn check(&self) -> Result<(), String> {
+        for p in [&self.ffprobe, &self.ffmpeg] {
+            run_capture(Command::new(p).arg("-version"))?;
+        }
+        Ok(())
+    }
 }
 
 /// Parses ffprobe's `-of flat` output (`a.b.c="value"` lines).
@@ -110,10 +118,11 @@ pub fn probe_from_flat(m: &HashMap<String, String>) -> Option<Probe> {
 }
 
 fn run_capture(cmd: &mut Command) -> Result<Vec<u8>, String> {
-    let out = cmd.stdin(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| format!("run {:?}: {e}", cmd.get_program()))?;
+    let prog = Path::new(cmd.get_program()).display().to_string();
+    let out = cmd.stdin(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| format!("run {prog}: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("{:?} failed: {}", cmd.get_program(), err.trim()));
+        return Err(format!("{prog} failed ({}): {}", out.status, err.trim()));
     }
     Ok(out.stdout)
 }
@@ -215,7 +224,7 @@ pub fn sample(t: &Tools, path: &Path, p: &Probe, duration: f64) -> Result<Vec<Fr
 pub enum Verdict {
     /// SDR frames read as PQ throughout: fix it.
     SdrInPq,
-    /// No sampled frame has SDR-style highlights: genuine HDR, leave it.
+    /// No sampled frame has SDR-style highlights: real HDR, leave it.
     RealHdr,
     /// Some hot frames, not enough to be sure.
     Unsure,
@@ -229,6 +238,16 @@ pub fn verdict(frames: &[FrameStats]) -> Verdict {
         Verdict::SdrInPq
     } else {
         Verdict::Unsure
+    }
+}
+
+impl Verdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Verdict::SdrInPq => "mislabeled SDR",
+            Verdict::RealHdr => "real HDR",
+            Verdict::Unsure => "uncertain",
+        }
     }
 }
 
@@ -257,10 +276,10 @@ impl Plan {
 
     pub fn describe(&self) -> String {
         format!(
-            "{} 8-bit BT.709, {:.1} Mbps, keyframe every {}, {} range in",
+            "{} 8-bit BT.709, {:.1} Mbps, {}, {}-range input",
             if self.hevc { "HEVC" } else { "H.264" },
             self.bitrate as f64 / 1e6,
-            self.gop.map_or("(encoder default)".into(), |g| format!("{g} frames")),
+            self.gop.map_or("encoder-default keyframes".into(), |g| format!("keyframe every {g} frames")),
             if self.full_range { "full" } else { "limited" },
         )
     }
@@ -345,7 +364,7 @@ pub fn encode(t: &Tools, src: &Path, dest: &Path, plan: &Plan, duration: f64) ->
     }
     let status = child.wait().map_err(|e| format!("wait for ffmpeg: {e}"))?;
     if !status.success() {
-        return Err(format!("ffmpeg exited with {status}"));
+        return Err(format!("ffmpeg failed ({status})"));
     }
     Ok(())
 }

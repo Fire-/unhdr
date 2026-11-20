@@ -47,7 +47,13 @@ run = [
   "cargo test --release --offline --locked",
 ]
 deny_net = true
-allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust"]
+allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust", "{{env.TMPDIR}}"]
+
+[tasks.samples]
+description = "Sample tests that run on macOS: video detection and missing-ffmpeg handling (needs ffmpeg and ffprobe on PATH)"
+run = "cargo test --release --offline --locked --test samples -- --include-ignored --skip screenshot --skip reencoded"
+deny_net = true
+allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust", "{{env.TMPDIR}}"]
 
 [tasks.repro]
 description = "Build the release exe twice in fresh target dirs and require identical bytes (run before a release)"

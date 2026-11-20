@@ -53,10 +53,20 @@ fn version_names_the_package() {
 }
 
 #[test]
+fn missing_ffmpeg_fails_the_videos() {
+    let dir = scratch("no-ffmpeg");
+    std::fs::copy(sample("broken-marvel-rivals.mp4"), dir.join("clip.mp4")).unwrap();
+    let (ok, out) = run(&["--dry-run".as_ref(), "--ffmpeg".as_ref(), dir.join("missing").as_os_str(), dir.as_os_str()]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("ffprobe") && out.contains("1 failed"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[cfg_attr(not(windows), ignore = "JXR decoding needs Windows")]
 fn screenshot_is_detected_and_fixed() {
     let out = dry_run("broken-fortnite.jxr");
-    assert!(out.contains("SdrInPq, source 10-bit"), "{out}");
+    assert!(out.contains("mislabeled SDR, source 10-bit"), "{out}");
     let dir = scratch("jxr");
     let (ok, out) = run(&["-o".as_ref(), dir.as_os_str(), sample("broken-fortnite.jxr").as_os_str()]);
     assert!(ok, "{out}");
@@ -72,7 +82,7 @@ fn screenshot_is_detected_and_fixed() {
 #[ignore = "needs ffmpeg and ffprobe"]
 fn mislabeled_video_is_detected() {
     let out = dry_run("broken-marvel-rivals.mp4");
-    assert!(out.contains("SdrInPq"), "{out}");
+    assert!(out.contains("mislabeled SDR"), "{out}");
     assert!(out.contains("would fix 1,"), "{out}");
 }
 
@@ -80,8 +90,8 @@ fn mislabeled_video_is_detected() {
 #[ignore = "needs ffmpeg and ffprobe"]
 fn real_hdr_video_is_left_alone() {
     let out = dry_run("real-hdr-control.mp4");
-    assert!(out.contains("RealHdr") && out.contains("skipped: looks like genuine HDR"), "{out}");
-    assert!(out.contains("would fix 0, skipped 1 genuine HDR"), "{out}");
+    assert!(out.contains("real HDR  [") && out.contains("skipped: looks like real HDR"), "{out}");
+    assert!(out.contains("would fix 0, skipped 1 real HDR"), "{out}");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! unhdr: repair NVIDIA captures whose SDR frames were mislabeled as BT.2020
+//! unhdr: fix NVIDIA captures whose SDR frames were mislabeled as BT.2020
 //! PQ: HDR JXR screenshots (then expanded to scRGB by Windows) and ShadowPlay
 //! HEVC recordings.
 
@@ -9,26 +9,28 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-unhdr: repair captures whose SDR frames were mislabeled as HDR10
+unhdr: fix captures whose SDR frames were mislabeled as HDR10
 
 Usage: unhdr [options] <file.jxr | file.mp4 | folder>...
 
 Screenshots (.jxr): writes <name>.png (8-bit) and <name>.10bit.png (full
-source depth) next to each JXR, or into --out.
+source depth; .16bit.png when the depth is unclear, none for an 8-bit
+source) next to each JXR, or into --out.
 
 Videos (.mp4, ShadowPlay HDR recordings): writes <name>.sdr.mp4, re-encoded
 to 8-bit BT.709 with the source's bitrate and keyframe spacing, audio copied.
 Needs ffmpeg and ffprobe (next to this exe, on PATH, or --ffmpeg) and an
 NVIDIA GPU. Only HDR-tagged videos are looked at.
 
-Outputs get the source's created/modified times. Folders are searched
-recursively. Files that look like genuine HDR are skipped unless --force.
+Outputs keep the source's created, modified, and accessed times. Folders
+are searched recursively. Files that look like real HDR, and videos with an
+uncertain verdict, are skipped unless --force.
 
 Options:
   -o, --out <dir>     Write outputs into <dir> instead of next to each source
   -d, --depth <d>     Screenshots: 8, full, or both (default both)
   -n, --dry-run       Analyze and report only; write nothing
-  -f, --force         Convert even files that look like genuine HDR
+  -f, --force         Also convert files skipped as real HDR or uncertain
       --overwrite     Replace existing outputs
       --ffmpeg <path> ffmpeg.exe, or the folder holding ffmpeg and ffprobe
   -V, --version       Show the version and the commit it was built from
@@ -129,6 +131,11 @@ enum Outcome {
     SkippedUnsure,
     SkippedExists,
     NotTagged,
+    Unreadable,
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 struct Output {
@@ -193,8 +200,8 @@ fn process(dec: &platform::Decoder, path: &Path, o: &Opts) -> Result<Outcome, St
     let kind = core::classify(&stats);
     let bits = core::source_bits(&stats);
     println!(
-        "  {:?}, source {}  [peak {:.3}% | >1000nit {:.2}% | out-of-gamut {:.4}% | grid8 {:.2} grid10 {:.2}]",
-        kind,
+        "  {}, source {}  [peak {:.3}% | >1000nit {:.2}% | out-of-gamut {:.4}% | grid8 {:.2} grid10 {:.2}]",
+        kind.label(),
         bits.map_or("unknown depth (16-bit out)".to_string(), |b| format!("{b}-bit")),
         stats.peak * 100.0,
         stats.bright * 100.0,
@@ -238,7 +245,7 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
         Ok(p) => p,
         Err(e) if !explicit => {
             println!("{}\n  skipped, unreadable: {e}", path.display());
-            return Ok(Outcome::NotTagged);
+            return Ok(Outcome::Unreadable);
         }
         Err(e) => {
             println!("{}", path.display());
@@ -247,7 +254,9 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
     };
     if !p.pq_tagged() {
         if explicit {
-            println!("{}\n  not tagged as HDR ({} {}): nothing to fix", path.display(), p.codec, p.transfer);
+            let tags: Vec<&str> = [p.codec.as_str(), p.transfer.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+            let tags = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(" ")) };
+            println!("{}\n  not tagged as HDR{tags}: nothing to fix", path.display());
         }
         return Ok(Outcome::NotTagged);
     }
@@ -269,20 +278,21 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
     let max_hot = frames.iter().map(|f| f.hot).fold(0.0, f64::max);
     let max_low = frames.iter().map(|f| f.below_black).fold(0.0, f64::max);
     println!(
-        "  {verdict:?}  [hot frames {hot}/{} | max >4000nit {:.3}% | max below black {:.3}%]",
+        "  {}  [hot frames {hot}/{} | max >4000nit {:.3}% | max below black {:.3}%]",
+        verdict.label(),
         frames.len(),
         max_hot * 100.0,
         max_low * 100.0
     );
     println!(
-        "  source: {} {}x{} {}, {} Mbps, {} frames, {duration:.1}s, {} audio",
+        "  source: {} {}x{} {}, {} Mbps, {} frames, {duration:.1}s, {}",
         p.codec,
         p.width,
         p.height,
         p.pix_fmt,
         p.video_bitrate.map_or("?".into(), |b| format!("{:.1}", b as f64 / 1e6)),
         p.frames.map_or("?".into(), |f| f.to_string()),
-        p.audio_streams
+        count(p.audio_streams, "audio track")
     );
     match verdict {
         video::Verdict::SdrInPq => {}
@@ -326,7 +336,7 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
     };
     std::fs::rename(&tmp, &dest).map_err(|e| format!("rename to {}: {e}", dest.display()))?;
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-    println!("  wrote {} ({:.0} MB, {n} frames)", dest.display(), size as f64 / 1e6);
+    println!("  wrote {} ({:.1} MB, {n} frames)", dest.display(), size as f64 / 1e6);
     Ok(Outcome::Fixed)
 }
 
@@ -368,7 +378,17 @@ fn run() -> ExitCode {
         None
     };
     let tools = video::Tools::find(o.ffmpeg.as_deref());
-    let (mut fixed, mut hdr, mut unsure, mut exists, mut untagged, mut failed) = (0, 0, 0, 0, 0, 0);
+    let (mut fixed, mut hdr, mut unsure, mut exists, mut untagged, mut unreadable, mut failed) = (0, 0, 0, 0, 0, 0, 0usize);
+    let videos = files.iter().filter(|(f, _)| video::is_video(f)).count();
+    // Checked once up front: otherwise every video in a folder scan looks unreadable and is ignored.
+    if videos > 0
+        && let Err(e) = tools.check()
+    {
+        println!("error: videos need ffmpeg and ffprobe (next to unhdr.exe, on PATH, or set with --ffmpeg): {e}");
+        println!("  skipping {}", count(videos, "video"));
+        files.retain(|(f, _)| !video::is_video(f));
+        failed = videos;
+    }
     for (f, explicit) in &files {
         let res = match &dec {
             _ if video::is_video(f) => process_video(&tools, f, *explicit, &o),
@@ -381,15 +401,16 @@ fn run() -> ExitCode {
         match res {
             Ok(Outcome::Fixed | Outcome::WouldFix) => fixed += 1,
             Ok(Outcome::SkippedHdr) => {
-                println!("  skipped: looks like genuine HDR (use --force to convert anyway)");
+                println!("  skipped: looks like real HDR (use --force to convert anyway)");
                 hdr += 1;
             }
             Ok(Outcome::SkippedUnsure) => {
-                println!("  skipped: some SDR-like frames, not enough to be sure (use --force to convert anyway)");
+                println!("  skipped: uncertain, only a few sampled frames look mislabeled (use --force to convert anyway)");
                 unsure += 1;
             }
             Ok(Outcome::SkippedExists) => exists += 1,
             Ok(Outcome::NotTagged) => untagged += 1,
+            Ok(Outcome::Unreadable) => unreadable += 1,
             Err(e) => {
                 println!("  FAILED: {e}");
                 failed += 1;
@@ -397,13 +418,20 @@ fn run() -> ExitCode {
         }
     }
     let verb = if o.dry_run { "would fix" } else { "fixed" };
-    let mut summary = format!("\n{verb} {fixed}, skipped {hdr} genuine HDR");
+    let mut summary = format!("\n{verb} {fixed}, skipped {hdr} real HDR");
     if unsure > 0 {
-        summary += &format!(", {unsure} unsure");
+        summary += &format!(", {unsure} uncertain");
     }
-    summary += &format!(", {exists} already converted, {failed} failed");
+    summary += &format!(", {exists} already exist, {failed} failed");
+    let mut ignored = vec![];
     if untagged > 0 {
-        summary += &format!(" ({untagged} videos not tagged HDR, ignored)");
+        ignored.push(format!("{} not tagged HDR", count(untagged, "video")));
+    }
+    if unreadable > 0 {
+        ignored.push(format!("{unreadable} unreadable"));
+    }
+    if !ignored.is_empty() {
+        summary += &format!(" (ignored: {})", ignored.join(", "));
     }
     println!("{summary}");
     if failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS }

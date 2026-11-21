@@ -1,7 +1,8 @@
 //! End-to-end checks on the cropped captures in `samples/`, run through the
-//! real exe. JXR decoding needs Windows; the video checks need ffmpeg and
-//! ffprobe, and the encode check an NVIDIA GPU, so those are ignored by default:
-//! run them with `--include-ignored` on a machine that has them.
+//! real exe. JXR decoding needs Windows and the video checks need ffmpeg and
+//! ffprobe (with libx265 for the side data check), so those are ignored by
+//! default: run them with `--include-ignored` on a machine that has them.
+//! Encodes use NVENC where there is one, else the CPU.
 //!
 //! The cross-compiled test exe can run on another machine: put it in a folder
 //! with `unhdr.exe` and `samples/` and the paths baked in at build time are
@@ -94,18 +95,64 @@ fn real_hdr_video_is_left_alone() {
     assert!(out.contains("would fix 0, skipped 1 real HDR"), "{out}");
 }
 
-#[test]
-#[ignore = "needs ffmpeg, ffprobe, and an NVIDIA GPU"]
-fn mislabeled_video_is_reencoded() {
-    let dir = scratch("mp4");
-    let (ok, out) = run(&["-o".as_ref(), dir.as_os_str(), sample("broken-marvel-rivals.mp4").as_os_str()]);
-    assert!(ok, "{out}");
-    assert!(out.contains(", 30 frames)"), "{out}");
-    let probe = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt,color_transfer", "-of", "csv=p=0"])
-        .arg(dir.join("broken-marvel-rivals.sdr.mp4"))
+/// ffprobe's view of the video stream: colour tags, plus side data on the
+/// stream and its first frame.
+fn video_tags(path: &Path) -> String {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries"])
+        .arg("stream=codec_name,pix_fmt,color_primaries,color_transfer,color_space,color_range:stream_side_data=side_data_type:frame_side_data=side_data_type")
+        .args(["-of", "flat"])
+        .arg(path)
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "h264,yuv420p,bt709");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn assert_sdr(path: &Path) {
+    let tags = video_tags(path);
+    for want in [
+        "codec_name=\"h264\"",
+        "pix_fmt=\"yuv420p\"",
+        "color_primaries=\"bt709\"",
+        "color_transfer=\"bt709\"",
+        "color_space=\"bt709\"",
+        "color_range=\"tv\"",
+    ] {
+        assert!(tags.contains(want), "{want}: {tags}");
+    }
+    assert!(!tags.contains("Mastering display") && !tags.contains("Content light level"), "{tags}");
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe"]
+fn mislabeled_video_is_reencoded() {
+    for encoder in ["auto", "cpu"] {
+        let dir = scratch(&format!("mp4-{encoder}"));
+        let (ok, out) =
+            run(&["--encoder".as_ref(), encoder.as_ref(), "-o".as_ref(), dir.as_os_str(), sample("broken-marvel-rivals.mp4").as_os_str()]);
+        assert!(ok, "{out}");
+        assert!(out.contains(", 30 frames)"), "{out}");
+        assert_sdr(&dir.join("broken-marvel-rivals.sdr.mp4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg with libx265, and ffprobe"]
+fn hdr_side_data_is_stripped() {
+    let dir = scratch("side-data");
+    let src = dir.join("hdr.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=256x256:d=0.5:r=30", "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params"])
+        .arg("log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400")
+        .args(["-tag:v", "hvc1"])
+        .arg(&src)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(video_tags(&src).contains("Mastering display"), "the source needs HDR side data to strip");
+    let (ok, out) = run(&["--force".as_ref(), "--encoder".as_ref(), "cpu".as_ref(), src.as_os_str()]);
+    assert!(ok, "{out}");
+    assert_sdr(&dir.join("hdr.sdr.mp4"));
     let _ = std::fs::remove_dir_all(&dir);
 }

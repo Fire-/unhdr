@@ -2,7 +2,7 @@
 
 unhdr fixes NVIDIA captures whose SDR frames were mislabeled as HDR10: JXR screenshots
 (decoded with Windows Imaging Component) and ShadowPlay mp4 recordings (re-encoded with
-ffmpeg/NVENC). The fix undoes the mislabel exactly; it never tone-maps. Real HDR is
+ffmpeg: NVENC, else x264 on the CPU). The fix undoes the mislabel exactly; it never tone-maps. Real HDR is
 detected and left alone. The Windows x64 exe is cross-compiled from macOS and the build is
 reproducible: the same commit gives a byte-identical exe.
 
@@ -44,7 +44,7 @@ A change to colour handling or detection must cover both the JXR path and the mp
 | `mise run build` | Fetch, then offline release build; prints the exe's sha256 |
 | `mise run check` | rustfmt, clippy `-D warnings` (host + Windows target), host tests |
 | `mise run build-tests` | Fetch, then Windows build of `tests/samples.rs` into `target/tests` |
-| `mise run samples` | The sample tests macOS can run (video detection; needs ffmpeg on `PATH`) |
+| `mise run samples` | The sample tests macOS can run (all video tests, CPU encode; needs ffmpeg on `PATH`) |
 | `mise run repro` | Two fresh builds must be byte-identical; run before a release |
 
 The pre-commit hook runs `mise run check`. Enable it once per clone with
@@ -53,9 +53,9 @@ The pre-commit hook runs `mise run check`. Enable it once per clone with
 ## Verifying
 
 - `mise run check` before every commit. It is proof for the host-testable logic only.
-- `tests/samples.rs` needs Windows (JXR), ffmpeg and ffprobe (video), and NVENC
-  (`mislabeled_video_is_reencoded`). `mise run samples` runs the video detection tests on the
-  Mac. For the full set, copy `target/tests/x86_64-pc-windows-msvc/release/unhdr.exe`,
+- `tests/samples.rs` needs Windows (JXR) and ffmpeg with libx264 and libx265, plus ffprobe
+  (video). Encodes use NVENC where it works, else the CPU, so only the Windows PC covers NVENC.
+  `mise run samples` runs all the video tests on the Mac. For the full set, copy `target/tests/x86_64-pc-windows-msvc/release/unhdr.exe`,
   `deps/samples-*.exe` from that same folder, and `samples/` side by side into one scratch
   folder on a Windows PC with ffmpeg on `PATH`, run `samples-<hash>.exe --include-ignored
   --test-threads 1`, then delete the folder.

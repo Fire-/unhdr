@@ -50,8 +50,8 @@ deny_net = true
 allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust", "{{env.TMPDIR}}"]
 
 [tasks.samples]
-description = "Sample tests that run on macOS: video detection and missing-ffmpeg handling (needs ffmpeg and ffprobe on PATH)"
-run = "cargo test --release --offline --locked --test samples -- --include-ignored --skip screenshot --skip reencoded"
+description = "Sample tests that run on macOS: video detection, CPU re-encode, and missing-ffmpeg handling (needs ffmpeg with libx264 and libx265, and ffprobe, on PATH)"
+run = "cargo test --release --offline --locked --test samples -- --include-ignored --skip screenshot"
 deny_net = true
 allow_write = ["{{config_root}}", "{{env.HOME}}/.local/share/mise/installs/rust", "{{env.TMPDIR}}"]
 

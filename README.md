@@ -64,6 +64,7 @@ unhdr [options] <file.jxr | file.mp4 | folder>...
 | `-f, --force` | Also convert files skipped as real HDR or uncertain |
 | `--overwrite` | Replace existing outputs |
 | `--ffmpeg <path>` | `ffmpeg.exe`, or the folder holding ffmpeg and ffprobe |
+| `--encoder <e>` | Videos: `auto`, `nvenc`, or `cpu` (default `auto`: NVENC if it works, else the CPU) |
 | `-V, --version` | Show the version and the commit it was built from; include it in bug reports |
 
 ## Screenshots (`.jxr`)
@@ -81,21 +82,27 @@ writes:
 Affected recordings are HEVC Main10 tagged BT.2020 PQ, but hold limited-range BT.709 SDR
 pictures. Only HDR-tagged videos are examined; 16 frames of each are sampled to tell mislabeled
 SDR from real HDR. Each mislabeled video becomes `<name>.sdr.mp4`, matching what ShadowPlay
-records for SDR: 8-bit BT.709 H.264 (HEVC above 4096 pixels wide or tall) at the source's video
-bitrate and keyframe spacing, no B-frames, original frame timing, all audio tracks copied. The
-frame count and duration are checked before the output is kept.
+records for SDR: 8-bit BT.709 H.264 at the source's keyframe spacing, no B-frames, original frame
+timing, all audio tracks copied. With NVENC it matches the source's video bitrate and switches
+to HEVC above 4096 pixels wide or tall (H.264 NVENC's limit). On the CPU it uses x264 at CRF 15,
+which looks the same as the source and stays H.264 at any size. Before the output is kept, its
+frame count, duration, audio tracks, and colour tags are checked, and it must carry no HDR
+metadata (mastering display or light level), which players would otherwise act on.
 
 Setup:
 
-1. Download `ffmpeg-n8.1-latest-win64-gpl-8.1.zip` (or the `lgpl` one) from
+1. Download `ffmpeg-n8.1-latest-win64-gpl-8.1.zip` from
    [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest).
 2. Copy `bin\ffmpeg.exe` and `bin\ffprobe.exe` from it next to `unhdr.exe`. Copies on `PATH`
    or given with `--ffmpeg` work too.
-3. Encoding uses NVENC, so it needs an NVIDIA GPU, which ShadowPlay users have.
+3. Encoding uses NVENC on an NVIDIA GPU, which ShadowPlay users have. Without one (or with
+   `--encoder cpu`) it uses x264 on the CPU, which is several times slower. The `lgpl` builds
+   leave out x264, so they can only use NVENC.
 
 Use the 8.1 build unless your NVIDIA driver is 610 or newer: the `master` and 9.x builds use
 NVENC API 13.1 and fail on older drivers with "Driver does not support the required nvenc API
-version". Any ffmpeg 5.1 or newer with the `colorspace` filter and NVENC works.
+version". Any ffmpeg 5.1 or newer with the `colorspace` and `sidedata` filters and NVENC or
+libx264 works.
 
 A 6-minute 4K120 clip takes about 7.5 minutes on an RTX 3090.
 
@@ -148,7 +155,7 @@ mise run build   # cargo fetch (network), then an offline --locked release build
 mise run check   # rustfmt, clippy, and the tests that run on the host
 ```
 
-The end-to-end tests on `samples/` need Windows, ffmpeg, and NVENC; see [AGENTS.md](AGENTS.md)
+The end-to-end tests on `samples/` need ffmpeg, and Windows for screenshots; see [AGENTS.md](AGENTS.md)
 for how to run them and for the rest of the development process.
 
 The build is reproducible: the same commit gives a byte-identical exe. It statically links the C

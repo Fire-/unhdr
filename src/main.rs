@@ -18,9 +18,10 @@ source depth; .16bit.png when the depth is unclear, none for an 8-bit
 source) next to each JXR, or into --out.
 
 Videos (.mp4, ShadowPlay HDR recordings): writes <name>.sdr.mp4, re-encoded
-to 8-bit BT.709 with the source's bitrate and keyframe spacing, audio copied.
-Needs ffmpeg and ffprobe (next to this exe, on PATH, or --ffmpeg) and an
-NVIDIA GPU. Only HDR-tagged videos are looked at.
+to 8-bit BT.709 with the source's keyframe spacing, audio copied. Needs
+ffmpeg and ffprobe (next to this exe, on PATH, or --ffmpeg). Encodes with
+NVENC at the source's bitrate when an NVIDIA GPU is there, else with x264 on
+the CPU (slower). Only HDR-tagged videos are looked at.
 
 Outputs keep the source's created, modified, and accessed times. Folders
 are searched recursively. Files that look like real HDR, and videos with an
@@ -33,6 +34,7 @@ Options:
   -f, --force         Also convert files skipped as real HDR or uncertain
       --overwrite     Replace existing outputs
       --ffmpeg <path> ffmpeg.exe, or the folder holding ffmpeg and ffprobe
+      --encoder <e>   Videos: auto, nvenc, or cpu (default auto)
   -V, --version       Show the version and the commit it was built from
   -h, --help          Show this help
 ";
@@ -55,6 +57,8 @@ struct Opts {
     force: bool,
     overwrite: bool,
     ffmpeg: Option<PathBuf>,
+    /// `None` is auto.
+    encoder: Option<video::Encoder>,
     version: bool,
     inputs: Vec<PathBuf>,
 }
@@ -67,6 +71,7 @@ fn parse_args() -> Result<Opts, String> {
         force: false,
         overwrite: false,
         ffmpeg: None,
+        encoder: None,
         version: false,
         inputs: vec![],
     };
@@ -80,6 +85,14 @@ fn parse_args() -> Result<Opts, String> {
             Some("--overwrite") => o.overwrite = true,
             Some("--ffmpeg") => {
                 o.ffmpeg = Some(args.next().ok_or("--ffmpeg needs a path")?.into());
+            }
+            Some("--encoder") => {
+                o.encoder = match args.next().as_ref().and_then(|a| a.to_str()) {
+                    Some("auto") => None,
+                    Some("nvenc") => Some(video::Encoder::Nvenc),
+                    Some("cpu") => Some(video::Encoder::Cpu),
+                    _ => return Err("--encoder takes auto, nvenc, or cpu".into()),
+                };
             }
             Some("-o" | "--out") => {
                 o.out = Some(args.next().ok_or("--out needs a folder")?.into());
@@ -240,7 +253,7 @@ fn process(dec: &platform::Decoder, path: &Path, o: &Opts) -> Result<Outcome, St
     Ok(Outcome::Fixed)
 }
 
-fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Result<Outcome, String> {
+fn process_video(t: &video::Tools, enc: &video::Encoders, path: &Path, explicit: bool, o: &Opts) -> Result<Outcome, String> {
     let p = match video::probe(t, path) {
         Ok(p) => p,
         Err(e) if !explicit => {
@@ -300,7 +313,11 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
         video::Verdict::RealHdr => return Ok(Outcome::SkippedHdr),
         video::Verdict::Unsure => return Ok(Outcome::SkippedUnsure),
     }
-    let plan = video::Plan::new(&p, video::gop(t, path), video::full_range(&frames));
+    let (encoder, note) = enc.pick(t, p.width > video::H264_MAX_DIM || p.height > video::H264_MAX_DIM)?;
+    if let Some(note) = note {
+        println!("  note: {note}");
+    }
+    let plan = video::Plan::new(&p, video::gop(t, path), video::full_range(&frames), encoder);
     println!("  plan: {}", plan.describe());
     if o.dry_run {
         println!("  would write {}", dest.display());
@@ -313,15 +330,9 @@ fn process_video(t: &video::Tools, path: &Path, explicit: bool, o: &Opts) -> Res
     let finish = || -> Result<u64, String> {
         video::encode(t, path, &tmp, &plan, duration)?;
         let q = video::probe(t, &tmp)?;
-        if let (Some(a), Some(b)) = (p.frames, q.frames)
-            && a != b
-        {
-            return Err(format!("frame count changed: {a} in, {b} out"));
-        }
-        match q.duration {
-            Some(out) if (out - duration).abs() <= 0.5 => {}
-            Some(out) => return Err(format!("duration changed: {duration:.2}s in, {out:.2}s out")),
-            None => return Err("output has no duration".into()),
+        let problems = video::check_output(&p, &q, &video::frame_side_data(t, &tmp)?, &plan);
+        if !problems.is_empty() {
+            return Err(format!("output check failed, not kept: {}", problems.join("; ")));
         }
         let f = std::fs::File::options().write(true).open(&tmp).map_err(|e| format!("open output: {e}"))?;
         f.set_times(times).map_err(|e| format!("set file times: {e}"))?;
@@ -378,6 +389,7 @@ fn run() -> ExitCode {
         None
     };
     let tools = video::Tools::find(o.ffmpeg.as_deref());
+    let encoders = video::Encoders::new(o.encoder);
     let (mut fixed, mut hdr, mut unsure, mut exists, mut untagged, mut unreadable, mut failed) = (0, 0, 0, 0, 0, 0, 0usize);
     let videos = files.iter().filter(|(f, _)| video::is_video(f)).count();
     // Checked once up front: otherwise every video in a folder scan looks unreadable and is ignored.
@@ -391,7 +403,7 @@ fn run() -> ExitCode {
     }
     for (f, explicit) in &files {
         let res = match &dec {
-            _ if video::is_video(f) => process_video(&tools, f, *explicit, &o),
+            _ if video::is_video(f) => process_video(&tools, &encoders, f, *explicit, &o),
             Some(dec) => {
                 println!("{}", f.display());
                 process(dec, f, &o)

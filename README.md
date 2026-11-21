@@ -82,12 +82,13 @@ writes:
 Affected recordings are HEVC Main10 tagged BT.2020 PQ, but hold limited-range BT.709 SDR
 pictures. Only HDR-tagged videos are examined; 16 frames of each are sampled to tell mislabeled
 SDR from real HDR. Each mislabeled video becomes `<name>.sdr.mp4`, matching what ShadowPlay
-records for SDR: 8-bit BT.709 H.264 at the source's keyframe spacing, no B-frames, original frame
-timing, all audio tracks copied. With NVENC it matches the source's video bitrate and switches
-to HEVC above 4096 pixels wide or tall (H.264 NVENC's limit). On the CPU it uses x264 at CRF 15,
-which looks the same as the source and stays H.264 at any size. Before the output is kept, its
-frame count, duration, audio tracks, and colour tags are checked, and it must carry no HDR
-metadata (mastering display or light level), which players would otherwise act on.
+records for SDR: 8-bit BT.709 H.264 at the source's keyframe spacing, original frame timing, all
+audio tracks copied. With NVENC it matches the source's video bitrate, uses no B-frames like
+ShadowPlay, and switches to HEVC above 4096 pixels wide or tall (H.264 NVENC's limit). On the CPU
+it uses x264 at CRF 15, which looks the same as the source, capped at twice the source's bitrate,
+and stays H.264 at any size. Before the output is kept, its frame count, duration, audio tracks,
+and colour tags are checked, and it must carry no HDR metadata (mastering display, light level,
+HDR10+, Dolby Vision), which players would otherwise act on.
 
 Setup:
 
@@ -101,8 +102,8 @@ Setup:
 
 Use the 8.1 build unless your NVIDIA driver is 610 or newer: the `master` and 9.x builds use
 NVENC API 13.1 and fail on older drivers with "Driver does not support the required nvenc API
-version". Any ffmpeg 5.1 or newer with the `colorspace` and `sidedata` filters and NVENC or
-libx264 works.
+version". Any ffmpeg 7.0 or newer with NVENC or libx264 works. Older versions copy the source's
+HDR metadata into the output, so unhdr rejects their encodes.
 
 A 6-minute 4K120 clip takes about 7.5 minutes on an RTX 3090.
 

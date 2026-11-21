@@ -313,11 +313,11 @@ fn process_video(t: &video::Tools, enc: &video::Encoders, path: &Path, explicit:
         video::Verdict::RealHdr => return Ok(Outcome::SkippedHdr),
         video::Verdict::Unsure => return Ok(Outcome::SkippedUnsure),
     }
-    let (encoder, note) = enc.pick(t, p.width > video::H264_MAX_DIM || p.height > video::H264_MAX_DIM)?;
+    let (gop, full_range) = (video::gop(t, path), video::full_range(&frames));
+    let (plan, note) = enc.pick(t, (p.width, p.height), |e| video::Plan::new(&p, gop, full_range, e))?;
     if let Some(note) = note {
         println!("  note: {note}");
     }
-    let plan = video::Plan::new(&p, video::gop(t, path), video::full_range(&frames), encoder);
     println!("  plan: {}", plan.describe());
     if o.dry_run {
         println!("  would write {}", dest.display());

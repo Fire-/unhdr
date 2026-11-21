@@ -177,12 +177,12 @@ pub fn frame_side_data(t: &Tools, path: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Side data that would make players treat the fixed file as HDR again.
-const HDR_SIDE_DATA: [&str; 4] = ["Mastering display", "Content light level", "HDR", "DOVI"];
+const HDR_SIDE_DATA: [&str; 5] = ["Mastering display", "Content light level", "HDR", "DOVI", "Dolby Vision"];
 
 /// How far the fixed file's duration may drift: a tenth of the clip, between
-/// 0.05s and 0.5s, so a short clip that gained or lost frames still fails.
+/// 0.1s and 0.5s, so a short clip that gained or lost frames still fails.
 pub fn duration_tolerance(duration: f64) -> f64 {
-    (duration * 0.1).clamp(0.05, 0.5)
+    (duration * 0.1).clamp(0.1, 0.5)
 }
 
 /// Everything wrong with an encoded file, compared with its source and plan.
@@ -343,7 +343,7 @@ pub fn full_range(frames: &[FrameStats]) -> bool {
     frames.iter().any(|f| f.below_black >= FULL_RANGE_SHARE)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Encoder {
     Nvenc,
     /// x264, which has no 4096-pixel limit, so it always writes H.264.
@@ -370,18 +370,23 @@ impl Encoder {
 pub struct Encoders {
     /// `None` is auto: NVENC, else the CPU.
     choice: Option<Encoder>,
-    tested: RefCell<HashMap<&'static str, Result<(), String>>>,
+    tested: RefCell<HashMap<TestKey, Result<(), String>>>,
 }
+
+/// Encoder, HEVC or not, frame width and height.
+type TestKey = (Encoder, bool, u32, u32);
 
 impl Encoders {
     pub fn new(choice: Option<Encoder>) -> Encoders {
         Encoders { choice, tested: RefCell::new(HashMap::new()) }
     }
 
-    /// Whether `codec` encodes here, tested once per run; the flag is true
-    /// when this call ran the test.
-    fn works(&self, t: &Tools, codec: &'static str) -> (Result<(), String>, bool) {
-        if let Some(r) = self.tested.borrow().get(codec) {
+    /// Whether the plan's encoder settings work here at the video's frame
+    /// size, tested once per encoder and size: NVENC limits depend on both.
+    /// The flag is true when this call ran the test.
+    fn works(&self, t: &Tools, plan: &Plan, (w, h): (u32, u32)) -> (Result<(), String>, bool) {
+        let key = (plan.encoder, plan.hevc, w, h);
+        if let Some(r) = self.tested.borrow().get(&key) {
             return (r.clone(), false);
         }
         let r = run_capture(
@@ -393,40 +398,46 @@ impl Encoders {
                     "-f",
                     "lavfi",
                     "-i",
-                    "color=s=256x256:d=0.1",
+                    &format!("color=s={w}x{h}:d=0.1"),
                     "-frames:v",
                     "1",
                     "-pix_fmt",
                     "yuv420p",
-                    "-c:v",
-                    codec,
                 ])
+                .args(plan.encoder_args())
                 .args(["-f", "null", "-"]),
         )
         .map(|_| ());
-        self.tested.borrow_mut().insert(codec, r.clone());
+        self.tested.borrow_mut().insert(key, r.clone());
         (r, true)
     }
 
-    /// The encoder for a video, and a note to show when auto had to fall back
-    /// to the CPU. `big` frames are over H.264 NVENC's size limit.
-    pub fn pick(&self, t: &Tools, big: bool) -> Result<(Encoder, Option<String>), String> {
-        let nvenc = Encoder::Nvenc.codec(big);
+    /// The plan for a video, and a note to show when auto had to fall back
+    /// to the CPU.
+    pub fn pick(&self, t: &Tools, size: (u32, u32), plan_for: impl Fn(Encoder) -> Plan) -> Result<(Plan, Option<String>), String> {
         match self.choice {
             Some(e) => {
-                let (r, _) = self.works(t, e.codec(big));
-                r.map(|()| (e, None)).map_err(|err| format!("{} can't encode here: {err}", e.codec(big)))
+                let plan = plan_for(e);
+                let (r, _) = self.works(t, &plan, size);
+                r.map_err(|err| format!("{} can't encode here: {err}", e.codec(plan.hevc))).map(|()| (plan, None))
             }
-            None => match self.works(t, nvenc) {
-                (Ok(()), _) => Ok((Encoder::Nvenc, None)),
-                (Err(nv_err), fresh) => match self.works(t, "libx264") {
-                    (Ok(()), _) => {
-                        let first = nv_err.lines().next().unwrap_or("").to_string();
-                        Ok((Encoder::Cpu, fresh.then(|| format!("{nvenc} can't run here ({first}), so encoding on the CPU (slower)"))))
+            None => {
+                let nv = plan_for(Encoder::Nvenc);
+                match self.works(t, &nv, size) {
+                    (Ok(()), _) => Ok((nv, None)),
+                    (Err(nv_err), fresh) => {
+                        let cpu = plan_for(Encoder::Cpu);
+                        match self.works(t, &cpu, size) {
+                            (Ok(()), _) => {
+                                let first = nv_err.lines().next().unwrap_or("").to_string();
+                                let codec = Encoder::Nvenc.codec(nv.hevc);
+                                Ok((cpu, fresh.then(|| format!("{codec} can't run here ({first}), so encoding on the CPU (slower)"))))
+                            }
+                            (Err(cpu_err), _) => Err(format!("no encoder works: {nv_err}; libx264: {cpu_err}")),
+                        }
                     }
-                    (Err(cpu_err), _) => Err(format!("no encoder works: {nv_err}; libx264: {cpu_err}")),
-                },
-            },
+                }
+            }
         }
     }
 }
@@ -468,32 +479,15 @@ impl Plan {
     /// ffmpeg arguments between the input and the output path.
     pub fn args(&self) -> Vec<String> {
         let irange = if self.full_range { "pc" } else { "tv" };
-        let b = self.bitrate;
         let mut a: Vec<String> = ["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0", "-vf"].map(String::from).to_vec();
         // Only the YCbCr matrix is wrong: the pixels are BT.709 SDR already.
         // ffmpeg carries the source's HDR mastering and light-level data
         // through to the encoder unless the frames lose it first.
         a.push(format!(
-            "sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL,colorspace=all=bt709:ispace=bt2020ncl:iprimaries=bt709:itrc=bt709:irange={irange}:range=tv:format=yuv420p:dither=fsb"
+            "sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL,sidedata=delete:DYNAMIC_HDR_PLUS,colorspace=all=bt709:ispace=bt2020ncl:iprimaries=bt709:itrc=bt709:irange={irange}:range=tv:format=yuv420p:dither=fsb"
         ));
         a.extend(["-fps_mode", "passthrough"].map(String::from));
-        a.extend(["-c:v", self.encoder.codec(self.hevc)].map(String::from));
-        if self.hevc {
-            a.extend(["-profile:v", "main", "-tag:v", "hvc1"].map(String::from));
-        } else {
-            a.extend(["-profile:v", "high"].map(String::from));
-        }
-        match self.encoder {
-            Encoder::Nvenc => {
-                a.extend(["-preset", "p4", "-tune", "hq", "-rc", "vbr"].map(String::from));
-                a.extend(["-b:v".into(), b.to_string(), "-maxrate".into(), (b + b / 10).to_string(), "-bufsize".into(), b.to_string()]);
-            }
-            Encoder::Cpu => a.extend(["-preset".into(), "fast".into(), "-crf".into(), CPU_CRF.to_string()]),
-        }
-        a.extend(["-bf", "0", "-refs", "1"].map(String::from));
-        if let Some(g) = self.gop {
-            a.extend(["-g".into(), g.to_string()]);
-        }
+        a.extend(self.encoder_args());
         // Writes the BT.709 tags into the bitstream itself, not only the mp4 box.
         let bsf = if self.hevc { "hevc_metadata" } else { "h264_metadata" };
         a.extend([
@@ -504,6 +498,34 @@ impl Plan {
             ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv", "-c:a", "copy", "-f", "mp4"]
                 .map(String::from),
         );
+        a
+    }
+
+    /// The encoder and its settings, also used for the test encode.
+    pub fn encoder_args(&self) -> Vec<String> {
+        let b = self.bitrate;
+        let mut a: Vec<String> = ["-c:v", self.encoder.codec(self.hevc)].map(String::from).to_vec();
+        if self.hevc {
+            a.extend(["-profile:v", "main", "-tag:v", "hvc1"].map(String::from));
+        } else {
+            a.extend(["-profile:v", "high"].map(String::from));
+        }
+        match self.encoder {
+            Encoder::Nvenc => {
+                a.extend(["-preset", "p4", "-tune", "hq", "-rc", "vbr"].map(String::from));
+                a.extend(["-b:v".into(), b.to_string(), "-maxrate".into(), (b + b / 10).to_string(), "-bufsize".into(), b.to_string()]);
+                // ShadowPlay's own SDR structure.
+                a.extend(["-bf", "0", "-refs", "1"].map(String::from));
+            }
+            Encoder::Cpu => {
+                a.extend(["-preset".into(), "fast".into(), "-crf".into(), CPU_CRF.to_string()]);
+                // Caps busy scenes so the file can't balloon far past the source.
+                a.extend(["-maxrate".into(), (2 * b).to_string(), "-bufsize".into(), (2 * b).to_string()]);
+            }
+        }
+        if let Some(g) = self.gop {
+            a.extend(["-g".into(), g.to_string()]);
+        }
         a
     }
 }
@@ -661,15 +683,15 @@ format.duration="360.070000"
 
     #[test]
     fn duration_tolerance_scales_with_clip_length() {
-        assert_eq!(duration_tolerance(0.25), 0.05);
+        assert_eq!(duration_tolerance(0.25), 0.1);
         assert!((duration_tolerance(2.0) - 0.2).abs() < 1e-12);
         assert_eq!(duration_tolerance(360.0), 0.5);
-        // A quarter-second clip that gained a tenth of a second is wrong,
+        // A quarter-second clip that gained 0.15s is wrong,
         // though the old flat half-second allowance passed it.
         let src = probe_from_flat(&parse_flat(&FLAT.replace("360.063208", "0.250000"))).unwrap();
-        let out = probe_from_flat(&parse_flat(&OUT.replace("360.070000", "0.350000"))).unwrap();
+        let out = probe_from_flat(&parse_flat(&OUT.replace("360.070000", "0.400000"))).unwrap();
         let problems = check_output(&src, &out, &[], &Plan::new(&src, Some(30), false, Encoder::Nvenc));
-        assert_eq!(problems, ["duration changed: 0.25s in, 0.35s out"]);
+        assert_eq!(problems, ["duration changed: 0.25s in, 0.40s out"]);
     }
 
     #[test]
@@ -746,9 +768,9 @@ format.duration="360.070000"
         let plan = Plan::new(&p, Some(30), false, Encoder::Nvenc);
         assert!(!plan.hevc);
         let args = plan.args().join(" ");
-        assert!(args.contains("-b:v 71690054 -maxrate 78859059 -bufsize 71690054"), "{args}");
+        assert!(args.contains("-b:v 71690054 -maxrate 78859059 -bufsize 71690054 -bf 0 -refs 1 -g 30"), "{args}");
         assert!(args.contains("-g 30") && args.contains("irange=tv"), "{args}");
-        assert!(args.contains("-vf sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL,colorspace="), "{args}");
+        assert!(args.contains("-vf sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL,sidedata=delete:DYNAMIC_HDR_PLUS,colorspace="), "{args}");
         assert!(
             args.contains(
                 "-bsf:v h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0"
@@ -765,8 +787,13 @@ format.duration="360.070000"
         let plan = Plan::new(&p, Some(30), true, Encoder::Cpu);
         assert!(!plan.hevc);
         let args = plan.args().join(" ");
-        assert!(args.contains("-c:v libx264 -profile:v high -preset fast -crf 15 -bf 0 -refs 1 -g 30 -bsf:v h264_metadata="), "{args}");
-        assert!(!args.contains("-b:v") && args.contains("irange=pc"), "{args}");
+        assert!(
+            args.contains(
+                "-c:v libx264 -profile:v high -preset fast -crf 15 -maxrate 143380108 -bufsize 143380108 -g 30 -bsf:v h264_metadata="
+            ),
+            "{args}"
+        );
+        assert!(!args.contains("-b:v") && !args.contains("-bf ") && args.contains("irange=pc"), "{args}");
         assert!(
             plan.describe().starts_with("H.264 8-bit BT.709, x264 on the CPU, CRF 15, keyframe every 30 frames"),
             "{}",

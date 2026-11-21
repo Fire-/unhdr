@@ -518,7 +518,8 @@ impl Plan {
                 a.extend(["-bf", "0", "-refs", "1"].map(String::from));
             }
             Encoder::Cpu => {
-                a.extend(["-preset".into(), "fast".into(), "-crf".into(), CPU_CRF.to_string()]);
+                // No B-frames, like ShadowPlay: easier scrubbing in editors.
+                a.extend(["-preset".into(), "fast".into(), "-crf".into(), CPU_CRF.to_string(), "-bf".into(), "0".into()]);
                 // Caps busy scenes so the file can't balloon far past the source.
                 a.extend(["-maxrate".into(), (2 * b).to_string(), "-bufsize".into(), (2 * b).to_string()]);
             }
@@ -789,11 +790,11 @@ format.duration="360.070000"
         let args = plan.args().join(" ");
         assert!(
             args.contains(
-                "-c:v libx264 -profile:v high -preset fast -crf 15 -maxrate 143380108 -bufsize 143380108 -g 30 -bsf:v h264_metadata="
+                "-c:v libx264 -profile:v high -preset fast -crf 15 -bf 0 -maxrate 143380108 -bufsize 143380108 -g 30 -bsf:v h264_metadata="
             ),
             "{args}"
         );
-        assert!(!args.contains("-b:v") && !args.contains("-bf ") && args.contains("irange=pc"), "{args}");
+        assert!(!args.contains("-b:v") && !args.contains("-refs") && args.contains("irange=pc"), "{args}");
         assert!(
             plan.describe().starts_with("H.264 8-bit BT.709, x264 on the CPU, CRF 15, keyframe every 30 frames"),
             "{}",

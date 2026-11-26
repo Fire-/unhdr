@@ -176,16 +176,28 @@ pub fn frame_side_data(t: &Tools, path: &Path) -> Result<Vec<String>, String> {
     Ok(types)
 }
 
-/// Video packet times in seconds, sorted.
+/// Times of the video frames a player shows, in seconds, sorted.
 pub fn packet_times(t: &Tools, path: &Path) -> Result<Vec<f64>, String> {
     let out = run_capture(
         Command::new(&t.ffprobe)
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
             .arg(path),
     )?;
-    let mut times: Vec<f64> = String::from_utf8_lossy(&out).lines().filter_map(|l| l.trim().parse().ok()).collect();
+    Ok(shown_times(&String::from_utf8_lossy(&out)))
+}
+
+/// Parses ffprobe's `pts_time,flags` packet lines. A stream-copied trim keeps
+/// the frames before the cut that later frames depend on, flagged discard:
+/// they decode, but no player shows them, and the fixed file drops them.
+pub fn shown_times(csv: &str) -> Vec<f64> {
+    let mut times: Vec<f64> = csv
+        .lines()
+        .filter_map(|l| l.trim().split_once(','))
+        .filter(|(_, flags)| !flags.contains('D'))
+        .filter_map(|(t, _)| t.parse().ok())
+        .collect();
     times.sort_by(f64::total_cmp);
-    Ok(times)
+    times
 }
 
 /// How far a frame may move, relative to the first frame. Rounding to the mp4
@@ -729,6 +741,14 @@ format.duration="360.070000"
         let problem = timing_changed(&src, &snapped).unwrap();
         assert!(problem.starts_with("frame timing changed: frame ") && problem.ends_with(" is 4.0 ms off"), "{problem}");
         assert_eq!(timing_changed(&src, &src[1..]).as_deref(), Some("video packets changed: 12 in, 11 out"));
+    }
+
+    #[test]
+    fn shown_times_skip_the_lead_in_a_trim_hides() {
+        // ffprobe on a stream-copied trim: the keyframe and frames before the
+        // cut stay in the file, flagged discard, and no player shows them.
+        let csv = "-0.016667,KD_\r\n-0.008333,_D_\r\n0.008333,___\r\n0.000000,___\r\nN/A,___\r\n";
+        assert_eq!(shown_times(csv), [0.0, 0.008333]);
     }
 
     #[test]

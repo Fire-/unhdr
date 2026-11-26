@@ -330,8 +330,11 @@ fn process_video(t: &video::Tools, enc: &video::Encoders, path: &Path, explicit:
     let finish = || -> Result<u64, String> {
         video::encode(t, path, &tmp, &plan, duration)?;
         let q = video::probe(t, &tmp)?;
-        let mut problems = video::check_output(&p, &q, &video::frame_side_data(t, &tmp)?, &plan);
-        problems.extend(video::timing_changed(&video::packet_times(t, path)?, &video::packet_times(t, &tmp)?));
+        let src_times = video::packet_times(t, path)?;
+        // The source's frame count includes frames a trim hides.
+        let shown = video::Probe { frames: Some(src_times.len() as u64), ..p.clone() };
+        let mut problems = video::check_output(&shown, &q, &video::frame_side_data(t, &tmp)?, &plan);
+        problems.extend(video::timing_changed(&src_times, &video::packet_times(t, &tmp)?));
         if !problems.is_empty() {
             return Err(format!("output check failed, not kept: {}", problems.join("; ")));
         }

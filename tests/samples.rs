@@ -123,14 +123,20 @@ fn assert_sdr(path: &Path) {
     assert!(!tags.contains("Mastering display") && !tags.contains("Content light level"), "{tags}");
 }
 
-/// Video packet times in seconds, sorted, relative to the first.
+/// Times of the video frames a player shows, in seconds, sorted, relative to
+/// the first. Packets flagged discard are hidden by the file's edit list.
 fn frame_times(path: &Path) -> Vec<f64> {
     let out = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
         .arg(path)
         .output()
         .unwrap();
-    let mut t: Vec<f64> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
+    let mut t: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().split_once(','))
+        .filter(|(_, flags)| !flags.contains('D'))
+        .filter_map(|(t, _)| t.parse().ok())
+        .collect();
     t.sort_by(f64::total_cmp);
     let first = t[0];
     t.iter().map(|x| x - first).collect()
@@ -186,5 +192,23 @@ fn hdr_metadata_is_stripped_and_frame_times_kept() {
         assert_sdr(&o.join("hdr.sdr.mp4"));
         assert_same_timing(&src, &o.join("hdr.sdr.mp4"));
     }
+    // A stream-copied trim that starts between keyframes keeps the frames
+    // before the cut, hidden by an edit list. Only the shown frames come out.
+    let trimmed = dir.join("trimmed.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-ss", "0.1", "-i"])
+        .arg(&src)
+        .args(["-c", "copy"])
+        .arg(&trimmed)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let shown = frame_times(&trimmed).len();
+    assert!((1..60).contains(&shown), "the trim needs hidden frames: {shown} of 60 shown");
+    let o = dir.join("trimmed");
+    let (ok, out) = run(&["--force".as_ref(), "-o".as_ref(), o.as_os_str(), trimmed.as_os_str()]);
+    assert!(ok, "{out}");
+    assert!(out.contains(&format!(", {shown} frames)")), "{out}");
+    assert_same_timing(&trimmed, &o.join("trimmed.sdr.mp4"));
     let _ = std::fs::remove_dir_all(&dir);
 }

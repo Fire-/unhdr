@@ -176,6 +176,39 @@ pub fn frame_side_data(t: &Tools, path: &Path) -> Result<Vec<String>, String> {
     Ok(types)
 }
 
+/// Video packet times in seconds, sorted.
+pub fn packet_times(t: &Tools, path: &Path) -> Result<Vec<f64>, String> {
+    let out = run_capture(
+        Command::new(&t.ffprobe)
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+            .arg(path),
+    )?;
+    let mut times: Vec<f64> = String::from_utf8_lossy(&out).lines().filter_map(|l| l.trim().parse().ok()).collect();
+    times.sort_by(f64::total_cmp);
+    Ok(times)
+}
+
+/// How far a frame may move, relative to the first frame. Rounding to the mp4
+/// time scale moves frames by well under this; snapping uneven ShadowPlay
+/// frame times to an even 1/120s grid moves them by milliseconds.
+const TIMING_TOLERANCE: f64 = 0.001;
+
+/// Whether the fixed file shows its frames at the source's times. A constant
+/// shift of the whole video is fine.
+pub fn timing_changed(src: &[f64], out: &[f64]) -> Option<String> {
+    if src.len() != out.len() {
+        return Some(format!("video packets changed: {} in, {} out", src.len(), out.len()));
+    }
+    let (Some(&s0), Some(&o0)) = (src.first(), out.first()) else { return None };
+    let (frame, worst) = src
+        .iter()
+        .zip(out)
+        .map(|(a, b)| ((a - s0) - (b - o0)).abs())
+        .enumerate()
+        .fold((0, 0.0), |m, (i, d)| if d > m.1 { (i, d) } else { m });
+    (worst > TIMING_TOLERANCE).then(|| format!("frame timing changed: frame {frame} is {:.1} ms off", worst * 1000.0))
+}
+
 /// Side data that would make players treat the fixed file as HDR again.
 const HDR_SIDE_DATA: [&str; 5] = ["Mastering display", "Content light level", "HDR", "DOVI", "Dolby Vision"];
 
@@ -486,7 +519,10 @@ impl Plan {
         a.push(format!(
             "sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL,sidedata=delete:DYNAMIC_HDR_PLUS,colorspace=all=bt709:ispace=bt2020ncl:iprimaries=bt709:itrc=bt709:irange={irange}:range=tv:format=yuv420p:dither=fsb"
         ));
-        a.extend(["-fps_mode", "passthrough"].map(String::from));
+        // Without demux the encoder rounds frame times to the frame rate, which
+        // puts ShadowPlay's uneven 120 fps timing on an even grid: pairs of
+        // frames end up microseconds apart, and x264 starves the short ones.
+        a.extend(["-fps_mode", "passthrough", "-enc_time_base:v", "demux"].map(String::from));
         a.extend(self.encoder_args());
         // Writes the BT.709 tags into the bitstream itself, not only the mp4 box.
         let bsf = if self.hevc { "hevc_metadata" } else { "h264_metadata" };
@@ -683,6 +719,18 @@ format.duration="360.070000"
     }
 
     #[test]
+    fn timing_check_ignores_a_constant_shift_but_not_regridding() {
+        // ShadowPlay timestamps wander around 1/120s.
+        let src: Vec<f64> = (0..12).map(|n| 0.012 + n as f64 / 120.0 + (n % 3) as f64 * 0.002).collect();
+        let shifted: Vec<f64> = src.iter().map(|t| t - 0.012).collect();
+        assert_eq!(timing_changed(&src, &shifted), None);
+        let snapped: Vec<f64> = (0..12).map(|n| n as f64 / 120.0).collect();
+        let problem = timing_changed(&src, &snapped).unwrap();
+        assert!(problem.starts_with("frame timing changed: frame ") && problem.ends_with(" is 4.0 ms off"), "{problem}");
+        assert_eq!(timing_changed(&src, &src[1..]).as_deref(), Some("video packets changed: 12 in, 11 out"));
+    }
+
+    #[test]
     fn duration_tolerance_scales_with_clip_length() {
         assert_eq!(duration_tolerance(0.25), 0.1);
         assert!((duration_tolerance(2.0) - 0.2).abs() < 1e-12);
@@ -771,6 +819,7 @@ format.duration="360.070000"
         let args = plan.args().join(" ");
         assert!(args.contains("-b:v 71690054 -maxrate 78859059 -bufsize 71690054 -bf 0 -refs 1 -g 30"), "{args}");
         assert!(args.contains("-g 30") && args.contains("irange=tv"), "{args}");
+        assert!(args.contains("-fps_mode passthrough -enc_time_base:v demux -c:v"), "{args}");
         assert!(args.contains("-vf sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL,sidedata=delete:DYNAMIC_HDR_PLUS,colorspace="), "{args}");
         assert!(
             args.contains(

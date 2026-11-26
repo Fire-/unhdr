@@ -123,6 +123,27 @@ fn assert_sdr(path: &Path) {
     assert!(!tags.contains("Mastering display") && !tags.contains("Content light level"), "{tags}");
 }
 
+/// Video packet times in seconds, sorted, relative to the first.
+fn frame_times(path: &Path) -> Vec<f64> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let mut t: Vec<f64> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
+    t.sort_by(f64::total_cmp);
+    let first = t[0];
+    t.iter().map(|x| x - first).collect()
+}
+
+fn assert_same_timing(src: &Path, out: &Path) {
+    let (a, b) = (frame_times(src), frame_times(out));
+    assert_eq!(a.len(), b.len());
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert!((x - y).abs() < 1e-3, "frame {i}: {x:.6}s in, {y:.6}s out");
+    }
+}
+
 #[test]
 #[ignore = "needs ffmpeg and ffprobe"]
 fn mislabeled_video_is_reencoded() {
@@ -133,17 +154,23 @@ fn mislabeled_video_is_reencoded() {
         assert!(ok, "{out}");
         assert!(out.contains(", 30 frames)"), "{out}");
         assert_sdr(&dir.join("broken-marvel-rivals.sdr.mp4"));
+        assert_same_timing(&sample("broken-marvel-rivals.mp4"), &dir.join("broken-marvel-rivals.sdr.mp4"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
+/// A made-up HDR10 clip with mastering metadata and ShadowPlay-like uneven
+/// frame times (1/120s plus 0, 2, or 4 ms), which an encoder that rounds to
+/// the frame rate would put back on an even grid.
 #[test]
 #[ignore = "needs ffmpeg with libx265, and ffprobe"]
-fn hdr_side_data_is_stripped() {
+fn hdr_metadata_is_stripped_and_frame_times_kept() {
     let dir = scratch("side-data");
     let src = dir.join("hdr.mp4");
     let made = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=256x256:d=0.5:r=30", "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params"])
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=256x256:d=0.5:r=120"])
+        .args(["-vf", "settb=1/90000,setpts='(N/120+mod(N,3)*0.002)/TB'", "-fps_mode", "passthrough", "-enc_time_base:v", "1/90000"])
+        .args(["-video_track_timescale", "90000", "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params"])
         .arg("log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400")
         .args(["-tag:v", "hvc1"])
         .arg(&src)
@@ -151,8 +178,13 @@ fn hdr_side_data_is_stripped() {
         .unwrap();
     assert!(made.success());
     assert!(video_tags(&src).contains("Mastering display"), "the source needs HDR side data to strip");
-    let (ok, out) = run(&["--force".as_ref(), "--encoder".as_ref(), "cpu".as_ref(), src.as_os_str()]);
-    assert!(ok, "{out}");
-    assert_sdr(&dir.join("hdr.sdr.mp4"));
+    assert!((frame_times(&src)[1] - (1.0 / 120.0 + 0.002)).abs() < 1e-4, "the source needs uneven frame times");
+    for encoder in ["auto", "cpu"] {
+        let o = dir.join(encoder);
+        let (ok, out) = run(&["--force".as_ref(), "--encoder".as_ref(), encoder.as_ref(), "-o".as_ref(), o.as_os_str(), src.as_os_str()]);
+        assert!(ok, "{out}");
+        assert_sdr(&o.join("hdr.sdr.mp4"));
+        assert_same_timing(&src, &o.join("hdr.sdr.mp4"));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

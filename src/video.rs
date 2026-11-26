@@ -383,9 +383,10 @@ pub enum Encoder {
     Cpu,
 }
 
-/// x264 quality: visually transparent for game footage, and unlike bitrate
-/// matching it spends bits where the picture needs them.
-pub const CPU_CRF: u32 = 15;
+/// x264 quality. On a 4K120 capture CRF 18 beat NVENC at the source bitrate
+/// on both average and worst-frame PSNR, at about 1.4x the source's size;
+/// CRF 15 needed 1.9x.
+pub const CPU_CRF: u32 = 18;
 
 impl Encoder {
     pub fn codec(self, hevc: bool) -> &'static str {
@@ -839,13 +840,13 @@ format.duration="360.070000"
         let args = plan.args().join(" ");
         assert!(
             args.contains(
-                "-c:v libx264 -profile:v high -preset fast -crf 15 -bf 0 -maxrate 143380108 -bufsize 143380108 -g 30 -bsf:v h264_metadata="
+                "-c:v libx264 -profile:v high -preset fast -crf 18 -bf 0 -maxrate 143380108 -bufsize 143380108 -g 30 -bsf:v h264_metadata="
             ),
             "{args}"
         );
         assert!(!args.contains("-b:v") && !args.contains("-refs") && args.contains("irange=pc"), "{args}");
         assert!(
-            plan.describe().starts_with("H.264 8-bit BT.709, x264 on the CPU, CRF 15, keyframe every 30 frames"),
+            plan.describe().starts_with("H.264 8-bit BT.709, x264 on the CPU, CRF 18, keyframe every 30 frames"),
             "{}",
             plan.describe()
         );

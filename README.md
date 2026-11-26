@@ -84,7 +84,7 @@ pictures. Only HDR-tagged videos are examined; 16 frames of each are sampled to 
 SDR from real HDR. Each mislabeled video becomes `<name>.sdr.mp4`, matching what ShadowPlay
 records for SDR: 8-bit BT.709 H.264 at the source's keyframe spacing, no B-frames, original frame
 timing, all audio tracks copied. With NVENC it matches the source's video bitrate and switches to HEVC above 4096 pixels wide or tall (H.264 NVENC's limit). On the CPU
-it uses x264 at CRF 15, which looks the same as the source, capped at twice the source's bitrate,
+it uses x264 at CRF 18, which looks the same as the source, capped at twice the source's bitrate,
 and stays H.264 at any size. Before the output is kept, its frame count, frame timing, duration,
 audio tracks, and colour tags are checked, and it must carry no HDR metadata (mastering display, light level,
 HDR10+, Dolby Vision), which players would otherwise act on.

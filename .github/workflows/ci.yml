@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same Rust as mise.toml; release exes are still built on macOS (mise run build), where the build is reproducible
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy,rustfmt
+          rustup default 1.99.1
+      - name: Install ffmpeg
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-27-12-42/ffmpeg-n8.1.4-49-gaa9f7a5289-win64-gpl-8.1.zip'
+          $sha = '19688f227431d611b6239dc84ad6c5081c650aaed4cecaaa9c32cb9d15decfa4'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw 'ffmpeg checksum mismatch' }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $bin = Get-ChildItem $env:RUNNER_TEMP -Directory -Filter 'ffmpeg-*' | ForEach-Object { Join-Path $_.FullName 'bin' } | Select-Object -First 1
+          Add-Content $env:GITHUB_PATH $bin
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # No NVIDIA GPU here, so --encoder auto falls back to x264 like it would on such a PC
+      - name: Test, including the sample tests
+        run: cargo test --release --locked -- --include-ignored --test-threads 1

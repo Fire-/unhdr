@@ -30,7 +30,9 @@ nits, which real HDR practically never does.
 
 ## Quick start (Windows x64)
 
-1. Build `unhdr.exe` (see [Build](#build-from-macos)).
+1. Download `unhdr.exe` from [Releases](https://github.com/Fire-/unhdr/releases) and check
+   it against the SHA-256 listed there (`certutil -hashfile unhdr.exe SHA256`). Or build it
+   yourself (see [Build](#build-from-macos)); the same commit gives the same bytes.
 2. For videos, set up ffmpeg (see [Videos](#videos-mp4)). Screenshots need nothing else.
 3. Drag files or folders onto `unhdr.exe`, or run it from a terminal. To see what it would do
    without writing anything:
